@@ -392,6 +392,26 @@ read_when: 실행 흐름 변경 또는 동작 검증
         )
         self.assertEqual(metadata["unmapped_resolutions"], [])
 
+    def test_validator_reports_home_concepts_and_indexes_separately(self):
+        self.write_multi_context()
+        project_context_update.sync_context_index(
+            self.root, project_context_update.DEFAULT_DOC
+        )
+        self.record()
+
+        code, messages, warnings = validate_project_context.validate(
+            self.root, validate_project_context.DEFAULT_DOC
+        )
+
+        self.assertEqual(code, 0, warnings)
+        self.assertEqual(
+            messages,
+            [
+                "project context valid: 5 document(s) "
+                "(home: 1, concepts: 2, indexes: 2)"
+            ],
+        )
+
     def test_writer_and_validator_share_version_contract(self):
         contract = load_script("project_context_contract")
 
@@ -3237,6 +3257,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
         self.assertNotIn("홈·concept의 `source_commit`", workflow)
         self.assertIn("현재 worktree의 `docs/project-context*`", skill)
         self.assertIn("Git ignore 대상이어도 로컬 전용", skill)
+        self.assertIn("`pages`를 concept 수로 보고하지 않는다", skill)
         self.assertIn("source link는 `HEAD`에 존재", validation)
         self.assertIn("`local-only` warning", validation)
         self.assertNotIn("agent 진입점이 Git ignore 대상이 아님", validation)
@@ -3500,6 +3521,32 @@ read_when: 실행 흐름 변경 또는 동작 검증
         self.assertIn(
             "project context finalized: metadata unchanged", completed.stdout
         )
+
+    def test_finalize_cli_reports_home_concepts_and_indexes_separately(self):
+        self.write_multi_context()
+        before_hash = project_context_update.docs_content_hash(
+            self.root,
+            project_context_update.discover_docs(
+                self.root, project_context_update.DEFAULT_DOC
+            ),
+        )
+
+        completed = self.run_script(
+            "project_context_update.py",
+            "finalize",
+            self.root,
+            "--mode",
+            "init",
+            "--if-changed",
+            "--before-hash",
+            before_hash,
+        )
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("home: 1", completed.stdout)
+        self.assertIn("concepts: 2", completed.stdout)
+        self.assertIn("area indexes: 2", completed.stdout)
+        self.assertIn("documents: 5", completed.stdout)
 
     def test_validator_cli_rejects_primary_doc_override(self):
         completed = self.run_script(

@@ -140,6 +140,22 @@ def wiki_inventory(
     }
 
 
+def wiki_document_counts(
+    primary_doc: str,
+    pages: list[str],
+    indexes: list[str],
+) -> dict[str, int]:
+    home_count = int(primary_doc in pages)
+    concept_count = sum(page != primary_doc for page in pages)
+    index_count = len(indexes)
+    return {
+        "home": home_count,
+        "concepts": concept_count,
+        "indexes": index_count,
+        "documents": home_count + concept_count + index_count,
+    }
+
+
 def validate_entry_fields(
     doc: str,
     fields: dict[str, str],

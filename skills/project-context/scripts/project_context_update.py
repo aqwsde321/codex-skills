@@ -35,6 +35,7 @@ from project_context_index import (  # noqa: E402
     replace_or_insert_home_context_index,
     set_frontmatter_field,
     validate_entry_fields,
+    wiki_document_counts,
     wiki_inventory,
 )
 from project_context_agents import (  # noqa: E402
@@ -1915,6 +1916,7 @@ def record_metadata(
         raise ValueError("\n".join(inventory["errors"]))
     pages = list(inventory["pages"])
     indexes = list(inventory["indexes"])
+    document_counts = wiki_document_counts(doc_rel, pages, indexes)
     source_map = collect_doc_sources(root, pages)
     doc_hashes = page_content_hashes(root, pages)
     content_hash = docs_content_hash(root, docs)
@@ -2030,6 +2032,7 @@ def record_metadata(
             "reviewed_commit": previous_metadata.get("reviewed_commit"),
             "pages": pages,
             "indexes": indexes,
+            "document_counts": document_counts,
             "content_hash": content_hash,
         }
         if not write:
@@ -2084,6 +2087,7 @@ def record_metadata(
             "skipped": False,
             "review_only": docs_unchanged,
             "candidate": metadata,
+            "document_counts": document_counts,
         }
     metadata_path = root / metadata_rel
     atomic_write_text(metadata_path, f"{safe_json_dumps(metadata)}\n")
@@ -2189,6 +2193,7 @@ def finalize_context(
         "review_only": bool(preview.get("review_only")),
         "sync": sync_result,
         "unmapped_resolutions": resolutions,
+        "document_counts": preview["document_counts"],
         "messages": final_messages,
         "warnings": final_warnings,
     }
@@ -2364,6 +2369,11 @@ def main() -> int:
         else:
             state = "written" if result["metadata_written"] else "unchanged"
             print(f"project context finalized: metadata {state}")
+            counts = result["document_counts"]
+            print(f"home: {counts['home']}")
+            print(f"concepts: {counts['concepts']}")
+            print(f"area indexes: {counts['indexes']}")
+            print(f"documents: {counts['documents']}")
             print(f"warnings: {len(result['warnings'])}")
         return 0
 
@@ -2404,8 +2414,15 @@ def main() -> int:
     else:
         print(f"metadata written: {DEFAULT_METADATA}")
         print(f"source_commit: {metadata.get('source_commit_short') or metadata.get('source_commit')}")
-        print(f"pages: {len(metadata.get('pages', []))}")
-        print(f"indexes: {len(metadata.get('indexes', []))}")
+        counts = wiki_document_counts(
+            DEFAULT_DOC,
+            metadata.get("pages", []),
+            metadata.get("indexes", []),
+        )
+        print(f"home: {counts['home']}")
+        print(f"concepts: {counts['concepts']}")
+        print(f"area indexes: {counts['indexes']}")
+        print(f"documents: {counts['documents']}")
     return 0
 
 

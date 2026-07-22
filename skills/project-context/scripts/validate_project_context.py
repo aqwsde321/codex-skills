@@ -31,6 +31,7 @@ from project_context_index import (  # noqa: E402
     extract_context_index,
     parse_frontmatter,
     render_context_indexes,
+    wiki_document_counts,
     wiki_inventory,
 )
 from project_context_agents import (  # noqa: E402
@@ -830,7 +831,16 @@ def validate(
             errors.append(f"{agent_file} project context reference is stale; run project_context_agents.py")
     if errors:
         return 1, errors, warnings
-    return 0, [f"project context valid: {len(docs)} document(s)"], warnings
+    counts = wiki_document_counts(
+        doc_rel,
+        inventory["pages"],
+        inventory["indexes"],
+    )
+    return 0, [
+        f"project context valid: {counts['documents']} document(s) "
+        f"(home: {counts['home']}, concepts: {counts['concepts']}, "
+        f"indexes: {counts['indexes']})"
+    ], warnings
 
 
 def main() -> int:

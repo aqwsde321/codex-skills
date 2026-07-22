@@ -108,6 +108,8 @@ helper의 managed path override는 허용하지 않는다. 실패를 우회해 m
 
 다음만 간결히 보고한다.
 
+문서 개수는 finalize·validator 출력의 `home`, `concepts`, `area indexes`, `documents`를 그대로 사용한다. metadata의 `pages`는 홈과 concept의 합계이므로 `pages`를 concept 수로 보고하지 않는다.
+
 - 홈과 갱신한 concept page
 - 생성·갱신한 area index
 - agent 안내 변경 여부
