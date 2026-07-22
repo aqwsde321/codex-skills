@@ -89,6 +89,24 @@ def git_ignored_paths(root: Path, paths: list[str]) -> list[str]:
     unique_paths = list(dict.fromkeys(paths))
     if not unique_paths:
         return []
+    tracked = {
+        os.fsdecode(path)
+        for path in run_git_bytes(
+            root,
+            [
+                "--literal-pathspecs",
+                "ls-files",
+                "-z",
+                "--cached",
+                "--",
+                *unique_paths,
+            ],
+        ).split(b"\0")
+        if path
+    }
+    untracked_paths = [path for path in unique_paths if path not in tracked]
+    if not untracked_paths:
+        return []
     try:
         result = subprocess.run(
             [
@@ -101,7 +119,7 @@ def git_ignored_paths(root: Path, paths: list[str]) -> list[str]:
             ],
             cwd=root,
             check=False,
-            input=b"\0".join(os.fsencode(path) for path in unique_paths) + b"\0",
+            input=b"\0".join(os.fsencode(path) for path in untracked_paths) + b"\0",
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )

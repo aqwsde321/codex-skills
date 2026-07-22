@@ -33,7 +33,7 @@ description: Read existing or explicitly create, refresh, and validate source-gr
 
 현재 worktree의 `docs/project-context*`는 managed input/output이다. 정확한 사용자 초안은 보존하고, `HEAD` source와 충돌하는 내용은 고치며, generated index와 metadata는 helper가 다시 생성할 수 있다. 다른 미커밋 source 변경은 수정하거나 문서 근거로 사용하지 않는다.
 
-managed 문서와 top-level agent 진입점은 Git ignore 대상이어도 로컬 전용으로 생성·갱신한다. `.gitignore`는 허용 write가 아니므로 수정하거나 수정 승인을 요구하지 않는다. validator의 `local-only` warning으로 clone·commit에 남지 않는다는 사실을 보고한다.
+managed 문서와 top-level agent 진입점은 Git ignore 대상이어도 생성·갱신한다. Git에 이미 추적된 파일은 shared로 유지하고, ignore 대상인 미추적 파일만 local-only다. `.gitignore`는 허용 write가 아니므로 수정하거나 수정 승인을 요구하지 않는다. validator의 `local-only` warning으로 미추적 파일이 clone·commit에 남지 않는다는 사실을 보고한다.
 
 ## 모드
 

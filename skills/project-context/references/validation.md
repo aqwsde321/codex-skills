@@ -38,7 +38,7 @@ exit 0만 완료다. warning은 보고하지만 완료를 막지 않는다. erro
 - 다른 concept와 의미 관계가 없는 semantic orphan
 - persistent commit hash 목록 의심
 - 홈 권장 section 누락
-- project-context 문서나 top-level agent 진입점이 Git ignore 대상인 `local-only` warning
+- project-context 문서나 top-level agent 진입점이 Git ignore 대상이고 미추적 상태인 `local-only` warning
 
 semantic orphan warning은 링크 수를 강제하지 않는다. 링크만 있거나 label 뒤에 링크만 나열한 navigation 목록은 관계로 세지 않는다. 독립 page가 의도적이면 warning을 완료 보고에 남긴다.
 
@@ -62,6 +62,6 @@ helper는 고정 경로만 쓴다.
 
 CLI의 `--doc`, `--metadata`, `--plan-path` 같은 managed path override는 지원하지 않는다. repo root는 실제 Git top-level과 같아야 한다. destination collision, non-regular file, symlink tree는 write 전에 실패해야 한다.
 
-Git ignore 대상 managed path는 write 실패가 아니다. helper는 `.gitignore`를 수정하지 않고 로컬 파일을 유지하며, validator는 clone·commit에 포함되지 않는다는 `local-only` warning을 반환한다.
+Git ignore 대상 managed path는 write 실패가 아니다. helper는 `.gitignore`를 수정하지 않고 로컬 파일을 유지한다. validator는 Git에 이미 추적된 파일을 shared로 보고, ignore 대상인 미추적 파일에만 clone·commit에 포함되지 않는다는 `local-only` warning을 반환한다.
 
 현재 worktree의 project-context 문서와 marked agent 안내는 managed write 대상이다. 그 밖의 미커밋 파일은 helper가 수정하지 않는다.

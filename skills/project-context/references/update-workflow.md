@@ -24,7 +24,7 @@ python3 -B <skill-dir>/scripts/project_context_update.py plan .
 
 plan의 `source_change_paths`와 영향 page는 committed 변경만 포함한다. 미커밋·untracked source는 계획에 반영하지 않고 `반영하지 않은 워크트리 소스`에 보고한다. dirty source는 중단 사유가 아니며 helper가 수정하지 않는다. 실행 중 `HEAD`가 바뀌면 새 기준점으로 snapshot과 plan부터 다시 시작한다.
 
-managed project-context 문서나 `AGENTS.md`·`CLAUDE.md`가 Git ignore 대상이어도 중단하지 않는다. 로컬 전용 파일로 계속 생성·갱신하고 `.gitignore`를 수정하지 않는다. 다른 clone이나 CI에 전달되지 않는다는 validator warning만 완료 보고에 남긴다.
+managed project-context 문서나 `AGENTS.md`·`CLAUDE.md`가 Git ignore 대상이어도 중단하지 않는다. 이미 Git에 추적된 파일은 shared로 유지하고, ignore 대상인 미추적 파일만 로컬 전용으로 생성·갱신한다. `.gitignore`를 수정하지 않는다. 다른 clone이나 CI에 전달되지 않는 미추적 파일은 validator warning으로 완료 보고에 남긴다.
 
 ## 2. 계획 해석
 

@@ -2732,7 +2732,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
 
         self.assertTrue(any("deterministic context index is stale" in error for error in errors))
 
-    def test_validator_warns_for_local_only_project_context_ignored_by_git(self):
+    def test_validator_does_not_warn_for_tracked_context_matching_ignore_rule(self):
         self.write_context()
         self.record_and_commit_context("docs: add project context")
         (self.root / ".gitignore").write_text("docs/\n", encoding="utf-8")
@@ -2744,10 +2744,21 @@ read_when: 실행 흐름 변경 또는 동작 검증
         )
 
         self.assertEqual(code, 0, messages)
-        self.assertTrue(any("local-only" in warning for warning in warnings))
-        self.assertTrue(
-            any("docs/project-context.md" in warning for warning in warnings)
+        self.assertFalse(any("local-only" in warning for warning in warnings))
+
+    def test_validator_does_not_warn_for_tracked_agent_matching_ignore_rule(self):
+        self.write_context()
+        self.record_and_commit_context("docs: add project context")
+        (self.root / ".gitignore").write_text("AGENTS.md\n", encoding="utf-8")
+        self.git("add", ".gitignore")
+        self.git("commit", "-m", "ignore tracked agent entrypoint")
+
+        code, messages, warnings = validate_project_context.validate(
+            self.root, validate_project_context.DEFAULT_DOC
         )
+
+        self.assertEqual(code, 0, messages)
+        self.assertFalse(any("AGENTS.md" in warning for warning in warnings))
 
     def test_validator_warns_for_local_only_ignored_agent_entrypoint(self):
         (self.root / ".gitignore").write_text("AGENTS.md\n", encoding="utf-8")
@@ -3366,7 +3377,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
         self.assertIn("홈의 `source_commit`만", workflow)
         self.assertNotIn("홈·concept의 `source_commit`", workflow)
         self.assertIn("현재 worktree의 `docs/project-context*`", skill)
-        self.assertIn("Git ignore 대상이어도 로컬 전용", skill)
+        self.assertIn("ignore 대상인 미추적 파일만 local-only", skill)
         self.assertIn("`pages`를 concept 수로 보고하지 않는다", skill)
         self.assertIn("source link는 홈 `source_commit` tree에 존재", validation)
         self.assertIn("`local-only` warning", validation)
