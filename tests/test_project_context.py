@@ -22,6 +22,7 @@ def load_script(name):
 
 
 project_context_agents = load_script("project_context_agents")
+project_context_index = load_script("project_context_index")
 project_context_update = load_script("project_context_update")
 validate_project_context = load_script("validate_project_context")
 
@@ -407,9 +408,22 @@ read_when: 실행 흐름 변경 또는 동작 검증
         self.assertEqual(
             messages,
             [
-                "project context valid: 5 document(s) "
-                "(home: 1, concepts: 2, indexes: 2)"
+                "project context valid:\n"
+                "home: 1\n"
+                "concepts: 2\n"
+                "area indexes: 2\n"
+                "documents: 5"
             ],
+        )
+
+    def test_document_count_formatter_uses_completion_contract_fields(self):
+        rendered = project_context_index.format_wiki_document_counts(
+            {"home": 1, "concepts": 3, "indexes": 2, "documents": 6}
+        )
+
+        self.assertEqual(
+            rendered,
+            "home: 1\nconcepts: 3\narea indexes: 2\ndocuments: 6",
         )
 
     def test_writer_and_validator_share_version_contract(self):

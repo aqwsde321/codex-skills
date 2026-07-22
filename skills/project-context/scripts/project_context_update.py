@@ -27,6 +27,7 @@ from project_context_index import (  # noqa: E402
     INDEX_END_MARKER,
     INDEX_FIELD_LIMITS,
     INDEX_START_MARKER,
+    format_wiki_document_counts,
     new_area_index_markdown,
     parse_frontmatter,
     remove_context_index,
@@ -2412,10 +2413,7 @@ def main() -> int:
             state = "written" if result["metadata_written"] else "unchanged"
             print(f"project context finalized: metadata {state}")
             counts = result["document_counts"]
-            print(f"home: {counts['home']}")
-            print(f"concepts: {counts['concepts']}")
-            print(f"area indexes: {counts['indexes']}")
-            print(f"documents: {counts['documents']}")
+            print(format_wiki_document_counts(counts))
             print(f"warnings: {len(result['warnings'])}")
         return 0
 
@@ -2461,10 +2459,7 @@ def main() -> int:
             metadata.get("pages", []),
             metadata.get("indexes", []),
         )
-        print(f"home: {counts['home']}")
-        print(f"concepts: {counts['concepts']}")
-        print(f"area indexes: {counts['indexes']}")
-        print(f"documents: {counts['documents']}")
+        print(format_wiki_document_counts(counts))
     return 0
 
 

@@ -29,6 +29,7 @@ from project_context_index import (  # noqa: E402
     INDEX_START_MARKER,
     area_index_for_concept,
     extract_context_index,
+    format_wiki_document_counts,
     parse_frontmatter,
     render_context_indexes,
     wiki_document_counts,
@@ -859,9 +860,7 @@ def validate(
         inventory["indexes"],
     )
     return 0, [
-        f"project context valid: {counts['documents']} document(s) "
-        f"(home: {counts['home']}, concepts: {counts['concepts']}, "
-        f"indexes: {counts['indexes']})"
+        f"project context valid:\n{format_wiki_document_counts(counts)}"
     ], warnings
 
 

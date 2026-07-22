@@ -156,6 +156,17 @@ def wiki_document_counts(
     }
 
 
+def format_wiki_document_counts(counts: dict[str, int]) -> str:
+    return "\n".join(
+        (
+            f"home: {counts['home']}",
+            f"concepts: {counts['concepts']}",
+            f"area indexes: {counts['indexes']}",
+            f"documents: {counts['documents']}",
+        )
+    )
+
+
 def validate_entry_fields(
     doc: str,
     fields: dict[str, str],
