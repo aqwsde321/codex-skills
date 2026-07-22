@@ -24,6 +24,8 @@ python3 -B <skill-dir>/scripts/project_context_update.py plan .
 
 plan의 `source_change_paths`와 영향 page는 committed 변경만 포함한다. 미커밋·untracked source는 계획에 반영하지 않고 `반영하지 않은 워크트리 소스`에 보고한다. dirty source는 중단 사유가 아니며 helper가 수정하지 않는다. 실행 중 `HEAD`가 바뀌면 새 기준점으로 snapshot과 plan부터 다시 시작한다.
 
+managed project-context 문서나 `AGENTS.md`·`CLAUDE.md`가 Git ignore 대상이어도 중단하지 않는다. 로컬 전용 파일로 계속 생성·갱신하고 `.gitignore`를 수정하지 않는다. 다른 clone이나 CI에 전달되지 않는다는 validator warning만 완료 보고에 남긴다.
+
 ## 2. 계획 해석
 
 - `create-docs`: 홈과 필요한 concept 생성
@@ -90,7 +92,7 @@ affected page와 필요한 1-hop 후보 source만 조사한다. rename은 old/ne
 python3 -B <skill-dir>/scripts/project_context_agents.py .
 ```
 
-기존 top-level `AGENTS.md`, `CLAUDE.md`만 갱신한다. 둘 다 없으면 `AGENTS.md`를 만든다. marked 섹션만 관리하고 unmarked 지침과 nested 파일은 보존한다.
+기존 top-level `AGENTS.md`, `CLAUDE.md`만 갱신한다. 둘 다 없으면 Git ignore 여부와 무관하게 `AGENTS.md`를 만든다. marked 섹션만 관리하고 unmarked 지침과 nested 파일은 보존한다.
 
 ## 7. 최종 확정
 
@@ -105,7 +107,7 @@ python3 -B <skill-dir>/scripts/validate_project_context.py .
 
 finalize 순서:
 
-1. managed path·Git ignore·symlink 경계 확인
+1. managed path·symlink 경계 확인
 2. 전체 context tree에서 index preflight 후 동기화
 3. committed plan과 unmapped resolution 확인
 4. page/source/hash metadata candidate 생성

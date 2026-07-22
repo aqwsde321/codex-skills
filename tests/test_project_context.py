@@ -3232,10 +3232,14 @@ read_when: 실행 흐름 변경 또는 동작 검증
         self.assertIn("현재 worktree의 project-context 문서", workflow)
         self.assertIn("반영하지 않은 워크트리 소스", workflow)
         self.assertNotIn("commit, stash 또는 복원", workflow)
+        self.assertIn("`.gitignore`를 수정하지 않는다", workflow)
         self.assertIn("홈의 `source_commit`만", workflow)
         self.assertNotIn("홈·concept의 `source_commit`", workflow)
         self.assertIn("현재 worktree의 `docs/project-context*`", skill)
+        self.assertIn("Git ignore 대상이어도 로컬 전용", skill)
         self.assertIn("source link는 `HEAD`에 존재", validation)
+        self.assertIn("`local-only` warning", validation)
+        self.assertNotIn("agent 진입점이 Git ignore 대상이 아님", validation)
         for heading in (
             "## 프로젝트 요약",
             "## 변경 판단",

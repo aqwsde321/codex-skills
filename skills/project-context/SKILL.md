@@ -33,6 +33,8 @@ description: Read existing or explicitly create, refresh, and validate source-gr
 
 현재 worktree의 `docs/project-context*`는 managed input/output이다. 정확한 사용자 초안은 보존하고, `HEAD` source와 충돌하는 내용은 고치며, generated index와 metadata는 helper가 다시 생성할 수 있다. 다른 미커밋 source 변경은 수정하거나 문서 근거로 사용하지 않는다.
 
+managed 문서와 top-level agent 진입점은 Git ignore 대상이어도 로컬 전용으로 생성·갱신한다. `.gitignore`는 허용 write가 아니므로 수정하거나 수정 승인을 요구하지 않는다. validator의 `local-only` warning으로 clone·commit에 남지 않는다는 사실을 보고한다.
+
 ## 모드
 
 - `chat`: write gate가 열리지 않았다. 문서와 metadata를 수정하지 않는다. 홈을 먼저 읽고 작업과 `read_when`이 맞는 area/concept만 연다. 정확한 최신 동작이 필요하거나 문서가 stale·모호·source와 충돌할 때만 관련 source를 좁게 확인한다.
@@ -109,5 +111,6 @@ helper의 managed path override는 허용하지 않는다. 실패를 우회해 m
 - 홈과 갱신한 concept page
 - 생성·갱신한 area index
 - agent 안내 변경 여부
+- shared 또는 local-only 지속성 상태
 - unmapped 처리 요약
 - 검증 결과와 warning
