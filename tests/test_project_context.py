@@ -493,6 +493,35 @@ read_when: 실행 흐름 변경 또는 동작 검증
         self.assertEqual(code, 1)
         self.assertTrue(any("broken link: ../new.py" in message for message in messages))
 
+    def test_validator_uses_home_source_commit_for_source_link_existence(self):
+        source_commit = self.git("rev-parse", "HEAD")
+        context = self.write_context()
+        (self.root / "new.py").write_text("print('new')\n", encoding="utf-8")
+        self.git("add", "new.py")
+        self.git("commit", "-m", "feat: add later source")
+        context.write_text(
+            context.read_text(encoding="utf-8").replace(
+                "[Entrypoint](../app.py)", "[Entrypoint](../new.py)"
+            ),
+            encoding="utf-8",
+        )
+        project_context_update.record_metadata(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+            "update",
+            False,
+            None,
+            reviewed_commit_override=source_commit,
+        )
+
+        code, messages, _ = validate_project_context.validate(
+            self.root, validate_project_context.DEFAULT_DOC
+        )
+
+        self.assertEqual(code, 1)
+        self.assertTrue(any("broken link: ../new.py" in message for message in messages))
+
     def test_untracked_worktree_sources_are_ignored_without_collapsing_paths(self):
         self.write_context()
         new_source = self.root / "src" / "new.py"
@@ -512,6 +541,28 @@ read_when: 실행 흐름 변경 또는 동작 검증
             "docs/project-context.md", plan["generated_context_doc_changes"]
         )
         self.assertNotIn("docs/", plan["source_change_paths"])
+
+    def test_dirty_agent_worktree_does_not_hide_committed_rule_change(self):
+        self.write_context()
+        self.record_and_commit_context("docs: add project context")
+        agent_path = self.root / "AGENTS.md"
+        baseline_agent = agent_path.read_text(encoding="utf-8")
+        agent_path.write_text(
+            f"{baseline_agent.rstrip()}\n\n커밋된 추가 규칙이다.\n",
+            encoding="utf-8",
+        )
+        self.git("add", "AGENTS.md")
+        self.git("commit", "-m", "docs: add agent rule")
+        agent_path.write_text(baseline_agent, encoding="utf-8")
+
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        self.assertIn("AGENTS.md", plan["source_change_paths"])
+        self.assertIn("AGENTS.md", plan["ignored_worktree_source_paths"])
 
     def test_context_only_commit_does_not_make_plan_stale(self):
         self.write_context()
@@ -762,6 +813,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
             "update",
             True,
             before_hash,
+            source_commit=self.git("rev-parse", "HEAD"),
         )
         persisted = json.loads(metadata_path.read_text(encoding="utf-8"))
 
@@ -787,12 +839,51 @@ read_when: 실행 흐름 변경 또는 동작 검증
             "init",
             True,
             fresh_hash,
+            source_commit=self.git("rev-parse", "HEAD"),
         )
         persisted = json.loads(metadata_path.read_text(encoding="utf-8"))
 
         self.assertTrue(result["finalized"])
         self.assertEqual(persisted["source_commit"], self.git("rev-parse", "HEAD"))
         self.assertEqual((self.root / "app.py").read_text(encoding="utf-8"), "print('dirty')\n")
+
+    def test_finalize_rejects_head_change_after_source_commit_is_pinned(self):
+        self.write_context()
+        source_commit = self.git("rev-parse", "HEAD")
+        before_hash = project_context_update.docs_content_hash(
+            self.root,
+            project_context_update.discover_docs(
+                self.root, project_context_update.DEFAULT_DOC
+            ),
+        )
+        original_build_plan = project_context_update.build_plan
+
+        def build_plan_and_advance_head(*args, **kwargs):
+            plan = original_build_plan(*args, **kwargs)
+            (self.root / "race.py").write_text("print('race')\n", encoding="utf-8")
+            self.git("add", "race.py")
+            self.git("commit", "-m", "feat: advance head during finalize")
+            return plan
+
+        with mock.patch.object(
+            project_context_update,
+            "build_plan",
+            side_effect=build_plan_and_advance_head,
+        ):
+            with self.assertRaisesRegex(ValueError, "HEAD changed.*snapshot"):
+                project_context_update.finalize_context(
+                    self.root,
+                    project_context_update.DEFAULT_DOC,
+                    project_context_update.DEFAULT_METADATA,
+                    "init",
+                    True,
+                    before_hash,
+                    source_commit=source_commit,
+                )
+
+        self.assertFalse(
+            (self.root / project_context_update.DEFAULT_METADATA).exists()
+        )
 
     def test_finalize_allows_local_only_project_context_ignored_by_git(self):
         gitignore = self.root / ".gitignore"
@@ -816,6 +907,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
             "init",
             True,
             fresh_hash,
+            source_commit=self.git("rev-parse", "HEAD"),
         )
         code, messages, warnings = validate_project_context.validate(
             self.root, validate_project_context.DEFAULT_DOC
@@ -851,6 +943,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
             "init",
             True,
             fresh_hash,
+            source_commit=self.git("rev-parse", "HEAD"),
         )
         code, messages, warnings = validate_project_context.validate(
             self.root, validate_project_context.DEFAULT_DOC
@@ -1504,6 +1597,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
             "update",
             True,
             before_hash,
+            source_commit=self.git("rev-parse", "HEAD"),
         )
 
         self.assertTrue(result["finalized"])
@@ -1544,6 +1638,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
                 "update",
                 True,
                 before_hash,
+                source_commit=self.git("rev-parse", "HEAD"),
             )
 
         self.assertEqual(metadata_path.read_bytes(), original_metadata)
@@ -1588,6 +1683,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
                     "update",
                     True,
                     before_hash,
+                    source_commit=self.git("rev-parse", "HEAD"),
                 )
 
         self.assertEqual(metadata_path.read_bytes(), original_metadata)
@@ -1596,6 +1692,14 @@ read_when: 실행 흐름 변경 또는 동작 검증
     def test_finalize_rolls_back_synced_indexes_after_final_validation_failure(self):
         context, architecture_index, before_hash = (
             self.prepare_committed_stale_architecture_index()
+        )
+        context.write_text(
+            project_context_update.set_frontmatter_field(
+                context.read_text(encoding="utf-8"),
+                "source_commit",
+                self.git("rev-parse", "HEAD"),
+            ),
+            encoding="utf-8",
         )
         plan = project_context_update.build_plan(
             self.root,
@@ -1624,6 +1728,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
                     "update",
                     True,
                     before_hash,
+                    source_commit=self.git("rev-parse", "HEAD"),
                 )
 
         self.assertEqual(context.read_bytes(), original_home)
@@ -1658,6 +1763,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
             "update",
             True,
             before_hash,
+            source_commit=self.git("rev-parse", "HEAD"),
         )
 
         self.assertTrue(result["finalized"])
@@ -1694,6 +1800,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
                 "update",
                 True,
                 before_hash,
+                source_commit=self.git("rev-parse", "HEAD"),
             )
 
         plan_markdown = plan_path.read_text(encoding="utf-8")
@@ -1712,6 +1819,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
             "update",
             True,
             before_hash,
+            source_commit=self.git("rev-parse", "HEAD"),
         )
         metadata = json.loads(
             (self.root / project_context_update.DEFAULT_METADATA).read_text(
@@ -1781,6 +1889,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
             "update",
             True,
             before_hash,
+            source_commit=self.git("rev-parse", "HEAD"),
         )
         metadata = json.loads(
             (self.root / project_context_update.DEFAULT_METADATA).read_text(
@@ -3248,6 +3357,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
             'git grep -n -e <pattern> "$PROJECT_CONTEXT_SOURCE_COMMIT" -- <paths>',
             workflow,
         )
+        self.assertIn('--source-commit "$PROJECT_CONTEXT_SOURCE_COMMIT"', workflow)
         self.assertIn("이전 `reviewed_commit` 이후 HEAD까지의 모든 커밋", workflow)
         self.assertIn("현재 worktree의 project-context 문서", workflow)
         self.assertIn("반영하지 않은 워크트리 소스", workflow)
@@ -3258,7 +3368,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
         self.assertIn("현재 worktree의 `docs/project-context*`", skill)
         self.assertIn("Git ignore 대상이어도 로컬 전용", skill)
         self.assertIn("`pages`를 concept 수로 보고하지 않는다", skill)
-        self.assertIn("source link는 `HEAD`에 존재", validation)
+        self.assertIn("source link는 홈 `source_commit` tree에 존재", validation)
         self.assertIn("`local-only` warning", validation)
         self.assertNotIn("agent 진입점이 Git ignore 대상이 아님", validation)
         for heading in (
@@ -3515,12 +3625,37 @@ read_when: 실행 흐름 변경 또는 동작 검증
             "--if-changed",
             "--before-hash",
             before_hash,
+            "--source-commit",
+            self.git("rev-parse", "HEAD"),
         )
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertIn(
             "project context finalized: metadata unchanged", completed.stdout
         )
+
+    def test_finalize_cli_requires_pinned_source_commit(self):
+        self.write_context()
+        before_hash = project_context_update.docs_content_hash(
+            self.root,
+            project_context_update.discover_docs(
+                self.root, project_context_update.DEFAULT_DOC
+            ),
+        )
+
+        completed = self.run_script(
+            "project_context_update.py",
+            "finalize",
+            self.root,
+            "--mode",
+            "init",
+            "--if-changed",
+            "--before-hash",
+            before_hash,
+        )
+
+        self.assertEqual(completed.returncode, 2)
+        self.assertIn("--source-commit is required", completed.stderr)
 
     def test_finalize_cli_reports_home_concepts_and_indexes_separately(self):
         self.write_multi_context()
@@ -3540,6 +3675,8 @@ read_when: 실행 흐름 변경 또는 동작 검증
             "--if-changed",
             "--before-hash",
             before_hash,
+            "--source-commit",
+            self.git("rev-parse", "HEAD"),
         )
 
         self.assertEqual(completed.returncode, 0, completed.stderr)

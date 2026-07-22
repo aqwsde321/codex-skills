@@ -264,7 +264,12 @@ def extract_evidence_section(markdown: str) -> str:
     return markdown[start:end]
 
 
-def validate_doc(root: Path, doc_rel: str, require_metadata: bool) -> tuple[list[str], list[str]]:
+def validate_doc(
+    root: Path,
+    doc_rel: str,
+    require_metadata: bool,
+    source_tree_commit: str | None = None,
+) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
     raw_doc_path = root / doc_rel
@@ -335,16 +340,18 @@ def validate_doc(root: Path, doc_rel: str, require_metadata: bool) -> tuple[list
             if not frontmatter.get(field, "").strip():
                 errors.append(f"{doc_rel}: missing metadata: {field}")
 
-    source_commit = frontmatter.get("source_commit", "").strip()
-    if require_metadata and not source_commit:
+    document_source_commit = frontmatter.get("source_commit", "").strip()
+    if require_metadata and not document_source_commit:
         errors.append(f"{doc_rel}: missing metadata: source_commit")
-    if source_commit:
-        resolved_commit = git_resolve_commit(root, source_commit)
+    if document_source_commit:
+        resolved_commit = git_resolve_commit(root, document_source_commit)
         if not resolved_commit:
-            errors.append(f"{doc_rel}: source_commit does not exist in git: {source_commit}")
-        elif canonical_commit_oid(root, source_commit) is None:
             errors.append(
-                f"{doc_rel}: source_commit must be a canonical full commit ID: {source_commit}"
+                f"{doc_rel}: source_commit does not exist in git: {document_source_commit}"
+            )
+        elif canonical_commit_oid(root, document_source_commit) is None:
+            errors.append(
+                f"{doc_rel}: source_commit must be a canonical full commit ID: {document_source_commit}"
             )
 
     evidence_section = extract_evidence_section(markdown)
@@ -366,7 +373,9 @@ def validate_doc(root: Path, doc_rel: str, require_metadata: bool) -> tuple[list
         if is_context_doc_rel(rel):
             link_exists = (root / rel).exists()
         else:
-            link_exists = git_path_exists_at_commit(root, "HEAD", rel)
+            link_exists = source_tree_commit is None or git_path_exists_at_commit(
+                root, source_tree_commit, rel
+            )
         if not link_exists:
             broken_links.append(link)
             continue
@@ -764,13 +773,26 @@ def validate(
             )
     inventory = wiki_inventory(docs, doc_rel)
     errors.extend(inventory["errors"])
+    primary_source_commit = None
+    primary_path = root / doc_rel
+    if primary_path.is_file() and not primary_path.is_symlink():
+        primary_markdown = primary_path.read_text(encoding="utf-8", errors="replace")
+        primary_source_ref = parse_frontmatter(primary_markdown).get(
+            "source_commit", ""
+        )
+        primary_source_commit = canonical_commit_oid(root, primary_source_ref)
     metadata_errors, metadata_warnings = validate_metadata(
         root, docs, doc_rel, metadata_override
     )
     errors.extend(metadata_errors)
     warnings.extend(metadata_warnings)
     for doc in docs:
-        doc_errors, doc_warnings = validate_doc(root, doc, require_metadata=doc == doc_rel)
+        doc_errors, doc_warnings = validate_doc(
+            root,
+            doc,
+            require_metadata=doc == doc_rel,
+            source_tree_commit=primary_source_commit,
+        )
         errors.extend(doc_errors)
         warnings.extend(doc_warnings)
     index_errors, index_warnings = validate_index_links(root, doc_rel, docs)

@@ -101,7 +101,8 @@ test "$(git rev-parse HEAD)" = "$PROJECT_CONTEXT_SOURCE_COMMIT"
 python3 -B <skill-dir>/scripts/project_context_update.py finalize . \
   --mode <init|update> \
   --if-changed \
-  --before-hash "$PROJECT_CONTEXT_BEFORE_HASH"
+  --before-hash "$PROJECT_CONTEXT_BEFORE_HASH" \
+  --source-commit "$PROJECT_CONTEXT_SOURCE_COMMIT"
 python3 -B <skill-dir>/scripts/validate_project_context.py .
 ```
 
@@ -111,7 +112,7 @@ finalize 순서:
 2. 전체 context tree에서 index preflight 후 동기화
 3. committed plan과 unmapped resolution 확인
 4. page/source/hash metadata candidate 생성
-5. source link가 현재 `HEAD` tree에 존재하는지 포함해 candidate 전체 검증
+5. source link가 고정한 source commit tree에 존재하는지 포함해 candidate 전체 검증
 6. `_plan.md` 안전 삭제
 7. metadata 원자 교체
 8. on-disk 최종 검증

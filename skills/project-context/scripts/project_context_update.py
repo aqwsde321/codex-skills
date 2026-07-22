@@ -174,6 +174,18 @@ def git_head(root: Path) -> tuple[str | None, str | None]:
     return full, short
 
 
+def require_pinned_head(root: Path, source_commit: str) -> str:
+    canonical_source_commit = canonical_commit_oid(root, source_commit)
+    if canonical_source_commit is None:
+        raise ValueError("source commit must be a canonical full commit ID")
+    current_head, _ = git_head(root)
+    if current_head != canonical_source_commit:
+        raise ValueError(
+            "HEAD changed since the project-context snapshot; restart from snapshot and plan"
+        )
+    return canonical_source_commit
+
+
 def git_commit_is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
     try:
         result = subprocess.run(
@@ -451,7 +463,22 @@ def strip_agent_reference(text: str) -> str:
     return (text[:start].rstrip() + "\n" + text[end:].lstrip()).strip()
 
 
-def is_agent_reference_only_change(root: Path, path: str, previous_commit: str | None) -> bool:
+def is_agent_reference_only_committed_change(
+    root: Path,
+    path: str,
+    previous_commit: str | None,
+    current_commit: str | None,
+) -> bool:
+    if path not in {"AGENTS.md", "CLAUDE.md"}:
+        return False
+    old_text = git_show(root, previous_commit, path) if previous_commit else ""
+    new_text = git_show(root, current_commit, path) if current_commit else ""
+    return strip_agent_reference(old_text) == strip_agent_reference(new_text)
+
+
+def is_agent_reference_only_worktree_change(
+    root: Path, path: str, previous_commit: str | None
+) -> bool:
     if path not in {"AGENTS.md", "CLAUDE.md"}:
         return False
     old_text = git_show(root, previous_commit, path) if previous_commit else ""
@@ -502,15 +529,11 @@ def map_affected_docs(
     source_map: dict[str, list[str]],
     changed_paths: list[str],
     primary_doc: str,
-    root: Path,
-    previous_commit: str | None,
 ) -> tuple[dict[str, list[str]], list[str]]:
     affected: dict[str, list[str]] = {}
     unmapped: list[str] = []
     for changed_path in changed_paths:
         if is_generated_doc_path(changed_path):
-            continue
-        if is_agent_reference_only_change(root, changed_path, previous_commit):
             continue
         matched_docs = []
         for doc in docs:
@@ -555,7 +578,7 @@ def ignored_worktree_source_paths(
         path
         for path in paths
         if not is_generated_doc_path(path)
-        and not is_agent_reference_only_change(root, path, "HEAD")
+        and not is_agent_reference_only_worktree_change(root, path, "HEAD")
     ]
 
 
@@ -830,7 +853,9 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
         path
         for path in changed_paths
         if not is_generated_doc_path(path)
-        and not is_agent_reference_only_change(root, path, previous_commit)
+        and not is_agent_reference_only_committed_change(
+            root, path, previous_commit, full_head
+        )
     ]
     current_ignored_worktree_source_paths = ignored_worktree_source_paths(
         root, [*dirty_changes, *status_changes]
@@ -840,8 +865,6 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
         source_map,
         source_change_paths,
         doc_rel,
-        root,
-        previous_commit,
     )
     concepts = list(inventory["concepts"])
     semantic_relationships = collect_semantic_relationships(root, concepts)
@@ -2101,6 +2124,8 @@ def finalize_context(
     run_mode: str,
     if_changed: bool,
     before_hash: str | None,
+    *,
+    source_commit: str,
 ) -> dict:
     from validate_project_context import validate
 
@@ -2108,6 +2133,7 @@ def finalize_context(
     require_expected_path("primary context document", doc_rel, DEFAULT_DOC)
     require_expected_path("metadata path", metadata_rel, DEFAULT_METADATA)
     require_regular_file_or_missing(root, metadata_rel, "metadata path")
+    pinned_source_commit = require_pinned_head(root, source_commit)
 
     current_docs = [
         doc
@@ -2124,6 +2150,12 @@ def finalize_context(
         before_hash,
         docs_content_hash(root, current_docs),
     )
+    if not docs_unchanged:
+        document_source_commit = read_source_commit_from_doc(root, doc_rel)
+        if canonical_commit_oid(root, document_source_commit or "") != pinned_source_commit:
+            raise ValueError(
+                "changed project context must use the pinned source commit"
+            )
     plan_path = root / DEFAULT_TEMP_PLAN
     plan_bytes = snapshot_file_bytes(plan_path)
     if (plan_path.exists() or plan_path.is_symlink()) and plan_bytes is None:
@@ -2139,8 +2171,10 @@ def finalize_context(
     metadata_written = False
     original_indexes: dict[str, bytes | None] = {}
     try:
+        require_pinned_head(root, pinned_source_commit)
         original_indexes = _apply_context_writes(root, pending_index_writes)
         current_plan = build_plan(root, doc_rel, metadata_rel)
+        require_pinned_head(root, pinned_source_commit)
         resolutions = resolve_unmapped_changes(root, current_plan, plan_markdown)
         preview = record_metadata(
             root,
@@ -2151,6 +2185,7 @@ def finalize_context(
             before_hash,
             write=False,
             unmapped_resolutions=resolutions,
+            reviewed_commit_override=pinned_source_commit,
         )
         candidate = preview["candidate"]
         code, messages, warnings = validate(
@@ -2163,6 +2198,7 @@ def finalize_context(
             raise ValueError(
                 "candidate metadata validation failed:\n" + "\n".join(messages)
             )
+        require_pinned_head(root, pinned_source_commit)
         if plan_markdown is not None:
             delete_temp_plan(root, DEFAULT_TEMP_PLAN)
             plan_deleted = True
@@ -2175,6 +2211,7 @@ def finalize_context(
                 "final project-context validation failed:\n"
                 + "\n".join(final_messages)
             )
+        require_pinned_head(root, pinned_source_commit)
     except BaseException:
         if metadata_written:
             if original_metadata is None:
@@ -2206,6 +2243,7 @@ def main() -> int:
     parser.add_argument("--mode", choices=["init", "update"], default="update", help="Project context run mode stored in metadata.")
     parser.add_argument("--if-changed", action="store_true", help="Preserve the documentation source commit when docs are unchanged while recording newly reviewed commits.")
     parser.add_argument("--before-hash", help="Docs content hash captured before the run. With --if-changed, metadata is skipped when it still matches.")
+    parser.add_argument("--source-commit", help="Canonical full HEAD pinned before snapshot and plan. Required by finalize.")
     parser.add_argument("--apply", action="store_true", help="Apply the migration. Without this flag, migrate is read-only.")
     parser.add_argument("--json", action="store_true", help="Print JSON output.")
     args = parser.parse_args()
@@ -2352,6 +2390,9 @@ def main() -> int:
         return 0
 
     if args.command == "finalize":
+        if not args.source_commit:
+            print("--source-commit is required for finalize", file=sys.stderr)
+            return 2
         try:
             result = finalize_context(
                 root,
@@ -2360,6 +2401,7 @@ def main() -> int:
                 args.mode,
                 args.if_changed,
                 args.before_hash,
+                source_commit=args.source_commit,
             )
         except (OSError, ValueError) as error:
             print(str(error), file=sys.stderr)
