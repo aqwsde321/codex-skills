@@ -57,10 +57,10 @@ from project_context_graph import (  # noqa: E402
 from project_context_safety import (  # noqa: E402
     canonical_commit_oid,
     context_tree_symlinks,
+    git_ignored_paths,
     git_path_exists_at_commit,
     is_utc_millisecond_timestamp,
     require_git_repository,
-    require_paths_not_ignored,
     resolve_commit_oid,
     symlink_parent,
 )
@@ -750,11 +750,17 @@ def validate(
     docs = discover_docs(root, doc_rel)
     docs = [doc for doc in docs if doc != TEMP_PLAN]
     try:
-        require_paths_not_ignored(
-            root, [*docs, DEFAULT_METADATA], "project context paths"
+        ignored_context_paths = git_ignored_paths(
+            root, [*docs, DEFAULT_METADATA]
         )
     except ValueError as error:
         errors.append(str(error))
+    else:
+        if ignored_context_paths:
+            warnings.append(
+                "local-only: project context paths are ignored by Git and "
+                "will not survive clone: " + ", ".join(ignored_context_paths)
+            )
     inventory = wiki_inventory(docs, doc_rel)
     errors.extend(inventory["errors"])
     metadata_errors, metadata_warnings = validate_metadata(
@@ -790,11 +796,15 @@ def validate(
         if (root / agent_file).exists() or (root / agent_file).is_symlink()
     ]
     try:
-        require_paths_not_ignored(
-            root, existing_agent_files, "agent instruction paths"
-        )
+        ignored_agent_files = git_ignored_paths(root, existing_agent_files)
     except ValueError as error:
         errors.append(str(error))
+    else:
+        if ignored_agent_files:
+            warnings.append(
+                "local-only: agent instruction paths are ignored by Git and "
+                "will not survive clone: " + ", ".join(ignored_agent_files)
+            )
     if not existing_agent_files:
         errors.append("missing AGENTS.md or CLAUDE.md project context reference")
 

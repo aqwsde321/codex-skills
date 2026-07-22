@@ -774,8 +774,9 @@ read_when: 실행 흐름 변경 또는 동작 검증
         self.assertEqual(persisted["source_commit"], self.git("rev-parse", "HEAD"))
         self.assertEqual((self.root / "app.py").read_text(encoding="utf-8"), "print('dirty')\n")
 
-    def test_finalize_rejects_project_context_documents_ignored_by_git(self):
-        (self.root / ".gitignore").write_text("docs/\n", encoding="utf-8")
+    def test_finalize_allows_local_only_project_context_ignored_by_git(self):
+        gitignore = self.root / ".gitignore"
+        gitignore.write_text("/docs/project-context.md\n/docs/project-context/\n", encoding="utf-8")
         self.git("add", ".gitignore")
         self.git("commit", "-m", "ignore docs")
         self.write_context()
@@ -788,20 +789,30 @@ read_when: 실행 흐름 변경 또는 동작 검증
             ),
         )
 
-        with self.assertRaisesRegex(ValueError, "ignored by Git"):
-            project_context_update.finalize_context(
-                self.root,
-                project_context_update.DEFAULT_DOC,
-                project_context_update.DEFAULT_METADATA,
-                "init",
-                True,
-                fresh_hash,
-            )
+        result = project_context_update.finalize_context(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+            "init",
+            True,
+            fresh_hash,
+        )
+        code, messages, warnings = validate_project_context.validate(
+            self.root, validate_project_context.DEFAULT_DOC
+        )
 
-        self.assertFalse(metadata_path.exists())
+        self.assertTrue(result["finalized"])
+        self.assertTrue(metadata_path.is_file())
+        self.assertEqual(code, 0, messages)
+        self.assertTrue(any("local-only" in warning for warning in warnings))
+        self.assertEqual(
+            gitignore.read_text(encoding="utf-8"),
+            "/docs/project-context.md\n/docs/project-context/\n",
+        )
 
-    def test_finalize_rejects_ignored_agent_entrypoint(self):
-        (self.root / ".gitignore").write_text("AGENTS.md\n", encoding="utf-8")
+    def test_finalize_allows_local_only_ignored_agent_entrypoint(self):
+        gitignore = self.root / ".gitignore"
+        gitignore.write_text("/AGENTS.md\n", encoding="utf-8")
         self.git("add", ".gitignore")
         self.git("commit", "-m", "ignore agent entrypoint")
         self.write_context()
@@ -813,29 +824,35 @@ read_when: 실행 흐름 변경 또는 동작 검증
             ),
         )
 
-        with self.assertRaisesRegex(ValueError, "ignored by Git"):
-            project_context_update.finalize_context(
-                self.root,
-                project_context_update.DEFAULT_DOC,
-                project_context_update.DEFAULT_METADATA,
-                "init",
-                True,
-                fresh_hash,
-            )
+        result = project_context_update.finalize_context(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+            "init",
+            True,
+            fresh_hash,
+        )
+        code, messages, warnings = validate_project_context.validate(
+            self.root, validate_project_context.DEFAULT_DOC
+        )
 
-        self.assertFalse(metadata_path.exists())
+        self.assertTrue(result["finalized"])
+        self.assertTrue(metadata_path.is_file())
+        self.assertEqual(code, 0, messages)
+        self.assertTrue(any("AGENTS.md" in warning for warning in warnings))
+        self.assertEqual(gitignore.read_text(encoding="utf-8"), "/AGENTS.md\n")
 
-    def test_record_rejects_project_context_documents_ignored_by_git(self):
+    def test_record_allows_local_only_project_context_ignored_by_git(self):
         (self.root / ".gitignore").write_text("docs/\n", encoding="utf-8")
         self.git("add", ".gitignore")
         self.git("commit", "-m", "ignore docs")
         self.write_context()
 
-        with self.assertRaisesRegex(ValueError, "ignored by Git"):
-            self.record()
+        result = self.record()
 
-        self.assertFalse(
-            (self.root / project_context_update.DEFAULT_METADATA).exists()
+        self.assertEqual(result["source_commit"], self.git("rev-parse", "HEAD"))
+        self.assertTrue(
+            (self.root / project_context_update.DEFAULT_METADATA).is_file()
         )
 
     def test_record_cli_uses_head_while_source_worktree_is_dirty(self):
@@ -2220,6 +2237,25 @@ read_when: 실행 흐름 변경 또는 동작 검증
         )
         self.assertEqual((self.root / "app.py").read_text(encoding="utf-8"), "print('dirty')\n")
 
+    def test_wiki_migration_allows_ignored_local_only_docs(self):
+        gitignore = self.root / ".gitignore"
+        gitignore.write_text("docs/\n", encoding="utf-8")
+        self.git("add", ".gitignore")
+        self.git("commit", "-m", "ignore docs")
+        self.write_legacy_multi_context()
+
+        result = project_context_update.apply_wiki_migration(
+            self.root, project_context_update.DEFAULT_DOC, "update"
+        )
+        code, messages, warnings = validate_project_context.validate(
+            self.root, validate_project_context.DEFAULT_DOC
+        )
+
+        self.assertTrue(result["applied"])
+        self.assertEqual(code, 0, messages)
+        self.assertTrue(any("local-only" in warning for warning in warnings))
+        self.assertEqual(gitignore.read_text(encoding="utf-8"), "docs/\n")
+
     def test_wiki_migration_rolls_back_partial_destination_write(self):
         self.write_legacy_multi_context()
         before = self.snapshot_docs_tree()
@@ -2451,6 +2487,23 @@ read_when: 실행 흐름 변경 또는 동작 검증
         self.assertTrue(result["changed"])
         self.assertEqual((self.root / "app.py").read_text(encoding="utf-8"), "print('dirty')\n")
 
+    def test_sync_index_allows_ignored_local_only_docs(self):
+        gitignore = self.root / ".gitignore"
+        gitignore.write_text("docs/\n", encoding="utf-8")
+        self.git("add", ".gitignore")
+        self.git("commit", "-m", "ignore docs")
+        self.write_multi_context()
+
+        result = project_context_update.sync_context_index(
+            self.root, project_context_update.DEFAULT_DOC
+        )
+
+        self.assertTrue(result["changed"])
+        self.assertTrue(
+            (self.root / "docs/project-context/architecture/index.md").is_file()
+        )
+        self.assertEqual(gitignore.read_text(encoding="utf-8"), "docs/\n")
+
     def test_sync_index_allows_dirty_source_when_nothing_would_change(self):
         self.write_multi_context()
         project_context_update.sync_context_index(
@@ -2550,33 +2603,36 @@ read_when: 실행 흐름 변경 또는 동작 검증
 
         self.assertTrue(any("deterministic context index is stale" in error for error in errors))
 
-    def test_validator_rejects_project_context_documents_ignored_by_git(self):
+    def test_validator_warns_for_local_only_project_context_ignored_by_git(self):
         self.write_context()
         self.record_and_commit_context("docs: add project context")
         (self.root / ".gitignore").write_text("docs/\n", encoding="utf-8")
         self.git("add", ".gitignore")
         self.git("commit", "-m", "ignore docs")
 
-        code, messages, _ = validate_project_context.validate(
+        code, messages, warnings = validate_project_context.validate(
             self.root, validate_project_context.DEFAULT_DOC
         )
 
-        self.assertEqual(code, 1)
-        self.assertTrue(any("ignored by Git" in message for message in messages))
+        self.assertEqual(code, 0, messages)
+        self.assertTrue(any("local-only" in warning for warning in warnings))
+        self.assertTrue(
+            any("docs/project-context.md" in warning for warning in warnings)
+        )
 
-    def test_validator_rejects_ignored_agent_entrypoint(self):
+    def test_validator_warns_for_local_only_ignored_agent_entrypoint(self):
         (self.root / ".gitignore").write_text("AGENTS.md\n", encoding="utf-8")
         self.git("add", ".gitignore")
         self.git("commit", "-m", "ignore agent entrypoint")
         self.write_context()
         self.record()
 
-        code, messages, _ = validate_project_context.validate(
+        code, messages, warnings = validate_project_context.validate(
             self.root, validate_project_context.DEFAULT_DOC
         )
 
-        self.assertEqual(code, 1)
-        self.assertTrue(any("ignored by Git" in message for message in messages))
+        self.assertEqual(code, 0, messages)
+        self.assertTrue(any("AGENTS.md" in warning for warning in warnings))
 
     def test_plan_does_not_call_a_committed_stale_index_no_op(self):
         self.write_multi_context()
@@ -3510,21 +3566,22 @@ read_when: 실행 흐름 변경 또는 동작 검증
 
         self.assertEqual(plan_path.read_text(encoding="utf-8"), "# User notes\n")
 
-    def test_write_plan_rejects_ignored_context_paths_before_writing(self):
-        (self.root / ".gitignore").write_text("docs/\n", encoding="utf-8")
+    def test_write_plan_allows_ignored_local_only_context_paths(self):
+        gitignore = self.root / ".gitignore"
+        gitignore.write_text("docs/\n", encoding="utf-8")
         self.git("add", ".gitignore")
         self.git("commit", "-m", "ignore docs")
         plan_path = self.root / project_context_update.DEFAULT_TEMP_PLAN
 
-        with self.assertRaisesRegex(ValueError, "ignored by Git"):
-            project_context_update.write_temp_plan(
-                self.root,
-                project_context_update.DEFAULT_TEMP_PLAN,
-                {"recommended_action": "create-docs", "docs": []},
-            )
+        written = project_context_update.write_temp_plan(
+            self.root,
+            project_context_update.DEFAULT_TEMP_PLAN,
+            {"recommended_action": "create-docs", "docs": []},
+        )
 
-        self.assertFalse(plan_path.exists())
-        self.assertFalse((self.root / "docs").exists())
+        self.assertEqual(written, plan_path)
+        self.assertTrue(plan_path.is_file())
+        self.assertEqual(gitignore.read_text(encoding="utf-8"), "docs/\n")
 
     def test_write_and_delete_plan_accept_legacy_english_sentinel(self):
         plan_path = self.root / project_context_update.DEFAULT_TEMP_PLAN
@@ -3562,16 +3619,18 @@ read_when: 실행 흐름 변경 또는 동작 검증
         self.assertIn("Git top-level", completed.stderr)
         self.assertFalse((nested / "AGENTS.md").exists())
 
-    def test_agent_helper_rejects_ignored_entrypoint_before_writing(self):
-        (self.root / ".gitignore").write_text("AGENTS.md\n", encoding="utf-8")
+    def test_agent_helper_creates_ignored_local_only_entrypoint(self):
+        gitignore = self.root / ".gitignore"
+        gitignore.write_text("AGENTS.md\n", encoding="utf-8")
         self.git("add", ".gitignore")
         self.git("commit", "-m", "ignore agent entrypoint")
 
         completed = self.run_script("project_context_agents.py", self.root)
 
-        self.assertEqual(completed.returncode, 2, completed.stderr)
-        self.assertIn("ignored by Git", completed.stderr)
-        self.assertFalse((self.root / "AGENTS.md").exists())
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("AGENTS.md: created", completed.stdout)
+        self.assertTrue((self.root / "AGENTS.md").is_file())
+        self.assertEqual(gitignore.read_text(encoding="utf-8"), "AGENTS.md\n")
 
     def test_agent_helper_rejects_symlink_target_before_other_writes(self):
         outside = self.root.parent / "outside-agents.md"

@@ -65,7 +65,6 @@ from project_context_safety import (  # noqa: E402
     normalize_utc_millisecond_timestamp,
     require_expected_path,
     require_git_repository,
-    require_paths_not_ignored,
     require_regular_file_or_missing,
     resolve_commit_oid,
     run_git_bytes,
@@ -1399,13 +1398,6 @@ def has_project_context_plan_sentinel(markdown: str) -> bool:
 def write_temp_plan(root: Path, plan_rel: str, plan: dict) -> Path:
     require_git_repository(root)
     require_expected_path("temporary plan path", plan_rel, DEFAULT_TEMP_PLAN)
-    # ponytail: new concept paths are chosen after planning; finalize checks the
-    # full inventory, revisit when plans declare exact destination pages.
-    require_paths_not_ignored(
-        root,
-        [DEFAULT_DOC, DEFAULT_METADATA],
-        "project context paths",
-    )
     symlink = symlink_parent(root, plan_rel)
     if symlink:
         raise ValueError(f"temporary plan parent must not be a symlink: {symlink}")
@@ -1686,9 +1678,6 @@ def apply_wiki_migration(root: Path, doc_rel: str, run_mode: str) -> dict:
     migration_paths = sorted(
         set(documents) | set(plan["moves"]) | {DEFAULT_METADATA}
     )
-    require_paths_not_ignored(
-        root, migration_paths, "project context paths"
-    )
     originals, created_parent_dirs = _snapshot_migration_state(
         root, migration_paths
     )
@@ -1899,11 +1888,6 @@ def sync_context_index(root: Path, doc_rel: str) -> dict:
         for doc in discover_docs(root, doc_rel)
         if doc != DEFAULT_TEMP_PLAN
     ]
-    require_paths_not_ignored(
-        root,
-        [*docs, *pending_writes],
-        "project context paths",
-    )
     _apply_context_writes(root, pending_writes)
     return result
 
@@ -1929,9 +1913,6 @@ def record_metadata(
     inventory = wiki_inventory(docs, doc_rel)
     if inventory["errors"]:
         raise ValueError("\n".join(inventory["errors"]))
-    require_paths_not_ignored(
-        root, [*docs, metadata_rel], "project context paths"
-    )
     pages = list(inventory["pages"])
     indexes = list(inventory["indexes"])
     source_map = collect_doc_sources(root, pages)
@@ -2131,11 +2112,6 @@ def finalize_context(
     ]
     sync_result, pending_index_writes = _prepare_context_index_sync(
         root, doc_rel, current_docs
-    )
-    require_paths_not_ignored(
-        root,
-        [*current_docs, *pending_index_writes, metadata_rel],
-        "project context paths",
     )
     docs_unchanged = docs_unchanged_for_recording(
         root,

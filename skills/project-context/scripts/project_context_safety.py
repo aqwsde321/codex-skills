@@ -119,14 +119,6 @@ def git_ignored_paths(root: Path, paths: list[str]) -> list[str]:
     ]
 
 
-def require_paths_not_ignored(root: Path, paths: list[str], label: str) -> None:
-    ignored = git_ignored_paths(root, paths)
-    if ignored:
-        raise ValueError(
-            f"{label} must not be ignored by Git: " + ", ".join(ignored)
-        )
-
-
 def resolve_commit_oid(root: Path, ref: str) -> str | None:
     try:
         output = run_git_bytes(
