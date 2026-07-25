@@ -51,6 +51,8 @@ managed project-context 문서나 `AGENTS.md`·`CLAUDE.md`가 Git ignore 대상�
 
 `project_profile.id`가 `spring`이면 `project_profile`의 module root, manifest, entrypoint, configuration file, capability, inspection target을 확인하고 [Spring 조사 지침](spring.md)을 적용한다. profile에 없는 다른 framework 규칙을 추론해 추가하지 않는다.
 
+metadata가 없는 init에서는 `write-plan` 이전부터 존재한 ignored/untracked concept와 area index만 로컬 드리프트 검토 대상이다. plan은 작성 시점의 metadata 유무와 기존 경로 fingerprint를 고정한다. 빈 plan 기준점 이후 이번 init이 생성한 문서는 자동으로 현재 run 생성물로 구분하며, 기존 경로를 resolution block에서 삭제하거나 plan 작성 뒤 metadata를 제거하면 실패한다. 기존 로컬 위키가 있다면 reviewed와 사유를 남기거나 실제 제거한다.
+
 ## 3. 기존 문서 마이그레이션
 
 ```bash

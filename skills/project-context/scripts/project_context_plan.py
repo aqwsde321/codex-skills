@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -7,6 +8,7 @@ from pathlib import Path
 from project_context_contract import (
     COVERAGE_VERSION,
     DOMAIN_INVENTORY_VERSION,
+    DOMAIN_PLAN_RESOLUTIONS,
     GENERATOR,
     GENERATOR_VERSION,
     SCHEMA_VERSION,
@@ -20,6 +22,10 @@ from project_context_domain import (
     spring_domain_candidates_at_commit,
     summarize_domain_candidates,
 )
+from project_context_evidence import (
+    collect_evidence_sources,
+    collect_evidence_sources_by_page,
+)
 from project_context_graph import (
     collect_semantic_relationships,
     page_content_hashes,
@@ -31,8 +37,6 @@ from project_context_metadata import (
     _metadata_domain_resolutions,
     _resolve_coverage_entries,
     _resolve_domain_entries,
-    collect_evidence_sources,
-    collect_evidence_sources_by_page,
     coverage_resolutions_for_plan,
     domain_resolutions_for_plan,
     metadata_coverage_is_in_history,
@@ -153,7 +157,6 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
                 persisted_coverage,
                 collect_evidence_sources(root, pages),
                 _backlog_source_paths(root),
-                require_exact_entries=True,
             )
         except ValueError:
             coverage_review_required = True
@@ -189,14 +192,20 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
     current_domain_ids = {
         candidate["id"] for candidate in domain_candidates_full
     }
-    retired_domain_candidates = [
-        {
-            "id": entry["id"],
-            "fingerprint": entry["fingerprint"],
-        }
-        for entry in persisted_domains
-        if entry["id"] not in current_domain_ids
-    ]
+    retired_domain_candidates = (
+        [
+            {
+                "id": entry["id"],
+                "fingerprint": entry["fingerprint"],
+            }
+            for entry in persisted_domains
+            if entry["id"] not in current_domain_ids
+        ]
+        if persisted_coverage_metadata
+        and persisted_coverage_metadata.get("domain_inventory_version")
+        == DOMAIN_INVENTORY_VERSION
+        else []
+    )
     domain_resolutions.extend(
         {
             "id": entry["id"],
@@ -236,7 +245,6 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
                 persisted_domains,
                 collect_evidence_sources_by_page(root, concepts),
                 _backlog_source_paths(root),
-                require_exact_entries=True,
             )
         except ValueError:
             domain_review_required = True
@@ -446,6 +454,7 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
         "last_update_metadata_source": last_update_metadata_source,
         "context_lineage_conflict": lineage_conflict,
         "has_previous_context": has_previous_context,
+        "metadata_present": bool(persisted_metadata),
         "missing_last_update_warning": missing_last_update_warning,
         "previous_commit_source": previous_source,
         "metadata_path": metadata_rel,
@@ -606,6 +615,31 @@ def render_local_context_resolution_block(paths: list[str]) -> list[str]:
     ]
 
 
+def _local_context_baseline_fingerprint(
+    metadata_present: bool, paths: list[str] | set[str]
+) -> str:
+    payload = "\0".join(
+        ["metadata", "1" if metadata_present else "0", *sorted(set(paths))]
+    ).encode("utf-8", errors="surrogateescape")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _plan_local_context_baseline(markdown: str) -> tuple[bool, str]:
+    metadata_matches = re.findall(
+        r"(?m)^- metadata_present: (true|false)\s*$", markdown
+    )
+    fingerprint_matches = re.findall(
+        r"(?m)^- local_context_baseline_fingerprint: ([0-9a-f]{64})\s*$",
+        markdown,
+    )
+    if len(metadata_matches) != 1 or len(fingerprint_matches) != 1:
+        raise ValueError(
+            "temporary plan local context baseline is missing or ambiguous; "
+            "rerun write-plan"
+        )
+    return metadata_matches[0] == "true", fingerprint_matches[0]
+
+
 def _parse_json_resolution_block(
     markdown: str,
     start_marker: str,
@@ -723,7 +757,7 @@ def parse_domain_resolutions(markdown: str) -> list[dict[str, str]]:
             raise ValueError(
                 "Spring domain resolution ids must be non-empty and unique"
             )
-        if resolution not in {"pending", "concept", "backlog", "ignored"}:
+        if resolution not in DOMAIN_PLAN_RESOLUTIONS:
             raise ValueError(
                 f"invalid Spring domain resolution for {candidate_id}: {resolution}"
             )
@@ -828,7 +862,6 @@ def resolve_coverage_candidates(
         entries,
         collect_evidence_sources(root, current_plan.get("pages", [])),
         _backlog_source_paths(root),
-        require_exact_entries=True,
     )
 
 
@@ -901,7 +934,6 @@ def resolve_domain_candidates(
         current_entries,
         collect_evidence_sources_by_page(root, concepts),
         _backlog_source_paths(root),
-        require_exact_entries=True,
     )
 
 
@@ -963,7 +995,22 @@ def resolve_local_context_drift(
         return []
     entries = parse_local_context_resolutions(plan_markdown)
     by_path = {entry["path"]: entry for entry in entries}
-    missing = sorted(current_paths - set(by_path))
+    metadata_present_at_plan, baseline_fingerprint = _plan_local_context_baseline(
+        plan_markdown
+    )
+    current_metadata_present = bool(current_plan.get("metadata_present"))
+    if metadata_present_at_plan != current_metadata_present:
+        raise ValueError(
+            "temporary plan local context baseline changed; rerun write-plan"
+        )
+    if baseline_fingerprint != _local_context_baseline_fingerprint(
+        metadata_present_at_plan, set(by_path)
+    ):
+        raise ValueError(
+            "temporary plan local context baseline was altered; rerun write-plan"
+        )
+    metadata_less_init = not metadata_present_at_plan
+    missing = sorted(current_paths - set(by_path)) if metadata_present_at_plan else []
     if missing:
         raise ValueError(
             "local-only context page must be reviewed or removed: "
@@ -979,6 +1026,15 @@ def resolve_local_context_drift(
                 f"local-only context page must be reviewed or removed: {path}"
             )
         resolved.append(entry)
+    if metadata_less_init:
+        resolved.extend(
+            {
+                "path": path,
+                "resolution": "reviewed",
+                "reason": "created after the metadata-less init plan",
+            }
+            for path in sorted(current_paths - set(by_path))
+        )
     return resolved
 
 
@@ -1212,6 +1268,7 @@ def format_plan(plan: dict) -> str:
 
 def format_temp_plan(plan: dict) -> str:
     required_actions = plan.get("required_actions") or [plan.get("recommended_action")]
+    metadata_present = bool(plan.get("metadata_present"))
     lines = [
         PLAN_SENTINEL,
         "",
@@ -1223,6 +1280,12 @@ def format_temp_plan(plan: dict) -> str:
         "- source_scope: committed HEAD only",
         f"- previous_commit: {plan.get('previous_commit') or '(none)'}",
         f"- previous_updated_at: {plan.get('previous_updated_at') or '(none)'}",
+        f"- metadata_present: {str(metadata_present).lower()}",
+        "- local_context_baseline_fingerprint: "
+        + _local_context_baseline_fingerprint(
+            metadata_present,
+            plan.get("local_only_context_drift", [])
+        ),
         f"- recommended_action: {plan.get('recommended_action')}",
         f"- required_actions: {', '.join(action for action in required_actions if action)}",
         f"- migration_required: {str(bool(plan.get('migration_required'))).lower()}",

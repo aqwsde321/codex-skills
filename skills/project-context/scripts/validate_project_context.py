@@ -44,6 +44,7 @@ from project_context_agents import (  # noqa: E402
 from project_context_contract import (  # noqa: E402
     COVERAGE_VERSION,
     DOMAIN_INVENTORY_VERSION,
+    DOMAIN_RECORDED_RESOLUTIONS,
     GENERATOR,
     GENERATOR_VERSION,
     SCHEMA_VERSION,
@@ -55,6 +56,10 @@ from project_context_coverage import (  # noqa: E402
 from project_context_domain import (  # noqa: E402
     domain_candidate_map,
     spring_domain_candidates_at_commit,
+)
+from project_context_evidence import (  # noqa: E402
+    collect_evidence_sources,
+    collect_evidence_sources_by_page,
 )
 from project_context_markdown import (  # noqa: E402
     is_external_link_target as is_external_target,
@@ -195,29 +200,6 @@ def backlog_source_paths(root: Path, primary_doc: str) -> list[str]:
             if rel is not None and not is_context_doc_rel(rel) and rel not in sources:
                 sources.append(rel)
     return sources
-
-
-def collect_evidence_sources(root: Path, docs: list[str]) -> set[str]:
-    sources: set[str] = set()
-    for doc in docs:
-        path = root / doc
-        if path.is_symlink() or not path.is_file():
-            continue
-        markdown = path.read_text(encoding="utf-8", errors="replace")
-        for link in iter_relative_links(extract_evidence_section(markdown)):
-            rel = repo_relative_link_path(doc, link)
-            if rel is not None and not is_context_doc_rel(rel):
-                sources.add(rel)
-    return sources
-
-
-def collect_evidence_sources_by_page(
-    root: Path, docs: list[str]
-) -> dict[str, set[str]]:
-    return {
-        doc: collect_evidence_sources(root, [doc])
-        for doc in docs
-    }
 
 
 def read_json(path: Path) -> tuple[dict | None, str | None]:
@@ -826,7 +808,7 @@ def validate_metadata(
                 or candidate_id in seen_domain_ids
                 or not isinstance(fingerprint, str)
                 or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)
-                or resolution not in {"concept", "backlog", "ignored"}
+                or resolution not in DOMAIN_RECORDED_RESOLUTIONS
                 or not isinstance(concept_path, str)
                 or not isinstance(reason, str)
                 or len(reason) > 240

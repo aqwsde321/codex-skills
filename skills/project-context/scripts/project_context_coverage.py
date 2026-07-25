@@ -360,6 +360,8 @@ def is_context_relevant_path(path: str) -> bool:
         for key_name in ("id_dsa", "id_ed25519", "id_rsa")
     ):
         return False
+    if suffix == ".env":
+        return False
     if lowered.startswith(".env.") and lowered != ".env.example":
         return False
     stem = PurePosixPath(basename).stem

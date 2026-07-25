@@ -66,6 +66,15 @@ class ProjectContextTest(unittest.TestCase):
             text=True,
         )
 
+    def commit_files(self, files, message):
+        for rel_path, content in files.items():
+            path = self.root / rel_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        self.git("add", *files)
+        self.git("commit", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
     def write_context(self):
         source_commit = self.git("rev-parse", "HEAD")
         context = self.root / "docs" / "project-context.md"
@@ -325,6 +334,40 @@ read_when: 실행 흐름 변경 또는 동작 검증
         )
 
     def record(self, run_mode="init"):
+        local_context_resolutions = []
+        metadata_path = self.root / project_context_update.DEFAULT_METADATA
+        if not metadata_path.is_file():
+            docs = project_context_update.discover_docs(
+                self.root, project_context_update.DEFAULT_DOC
+            )
+            inventory = project_context_update.wiki_inventory(
+                docs, project_context_update.DEFAULT_DOC
+            )
+            pages = list(inventory["pages"])
+            indexes = list(inventory["indexes"])
+            doc_hashes = project_context_update.page_content_hashes(
+                self.root, pages
+            )
+            index_hashes = project_context_update.page_content_hashes(
+                self.root, indexes
+            )
+            local_context_resolutions = [
+                {
+                    "path": path,
+                    "resolution": "reviewed",
+                    "reason": "the test fixture intentionally created this context page",
+                }
+                for path in project_context_update.local_context_drift_paths(
+                    self.root,
+                    docs,
+                    pages,
+                    indexes,
+                    doc_hashes,
+                    index_hashes,
+                    None,
+                    project_context_update.DEFAULT_DOC,
+                )
+            ]
         return project_context_update.record_metadata(
             self.root,
             project_context_update.DEFAULT_DOC,
@@ -333,6 +376,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
             False,
             None,
             coverage_resolutions=self.coverage_resolutions(),
+            local_context_resolutions=local_context_resolutions,
         )
 
     def record_and_commit_context(self, message):
@@ -378,6 +422,19 @@ read_when: 실행 흐름 변경 또는 동작 검증
             markdown[:start] + block + markdown[end:],
             encoding="utf-8",
         )
+
+    def write_reviewed_local_context_plan(self):
+        plan_path = project_context_update.write_temp_plan(
+            self.root,
+            project_context_update.DEFAULT_TEMP_PLAN,
+            project_context_update.build_plan(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+            ),
+        )
+        self.review_local_context_plan(plan_path)
+        return plan_path
 
     def ignore_coverage_in_plan(self, plan_path, candidate_id):
         markdown = plan_path.read_text(encoding="utf-8")
@@ -617,7 +674,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
                 "spring-domain:business:shipping",
                 "spring-domain:business:vendor",
                 "spring-domain:integration:sap",
-                "spring-domain:security:security",
+                "spring-domain:security:jwt",
             ],
         )
         vendor = next(
@@ -650,6 +707,393 @@ read_when: 실행 흐름 변경 또는 동작 검증
         )
         self.assertEqual(customer["file_count"], 5)
 
+    def test_spring_domain_inventory_keeps_business_keys_after_technical_packages(self):
+        entrypoint = "src/main/java/com/example/ExampleApplication.java"
+        candidates = project_context_domain.build_spring_domain_candidates(
+            [
+                entrypoint,
+                "src/main/java/com/example/api/v1/order/OrderController.java",
+                "src/main/java/com/example/service/impl/order/OrderService.java",
+                "src/main/java/com/example/api/v1/customer/CustomerController.java",
+                "src/main/java/com/example/batch/invoice/InvoiceJob.java",
+                "src/main/java/com/example/batch/payout/PayoutJob.java",
+                "src/main/java/com/example/security/order/OrderAuthorizationService.java",
+            ],
+            [entrypoint],
+        )
+
+        self.assertEqual(
+            [candidate["id"] for candidate in candidates],
+            [
+                "spring-domain:batch:invoice",
+                "spring-domain:batch:payout",
+                "spring-domain:business:customer",
+                "spring-domain:business:order",
+                "spring-domain:security:order",
+            ],
+        )
+        order = next(
+            candidate
+            for candidate in candidates
+            if candidate["id"] == "spring-domain:business:order"
+        )
+        self.assertEqual(order["file_count"], 2)
+
+    def test_spring_domain_inventory_scopes_modules_and_reads_declared_types(self):
+        source_commit = self.commit_files(
+            {
+                "sales/build.gradle": (
+                    "plugins { id 'org.springframework.boot' version '3.5.0' }\n"
+                ),
+                "sales/src/main/java/com/sales/SalesApplication.java": (
+                    "package com.sales;\n"
+                    "@SpringBootApplication class SalesApplication {}\n"
+                ),
+                "sales/src/main/java/com/sales/order/OrderController.java": (
+                    "package com.sales.order;\nclass OrderController {}\n"
+                ),
+                "sales/src/main/kotlin/com/sales/service/Adapters.kt": (
+                    "package com.sales.service\n"
+                    "interface PaymentClient\n"
+                    "class ShippingGateway\n"
+                    "class Wrapper { class HiddenClient }\n"
+                    "val fake = \"class StringClient\"\n"
+                ),
+                "fulfillment/build.gradle": (
+                    "plugins { id 'org.springframework.boot' version '3.5.0' }\n"
+                ),
+                "fulfillment/src/main/java/com/fulfillment/FulfillmentApplication.java": (
+                    "package com.fulfillment;\n"
+                    "@SpringBootApplication class FulfillmentApplication {}\n"
+                ),
+                "fulfillment/src/main/java/com/fulfillment/order/OrderService.java": (
+                    "package com.fulfillment.order;\nclass OrderService {}\n"
+                ),
+                "tooling/build.gradle": "plugins { id 'java' }\n",
+                "tooling/src/main/java/com/tooling/order/OrderService.java": (
+                    "package com.tooling.order;\nclass OrderService {}\n"
+                ),
+            },
+            "add multi-module Spring domain fixture",
+        )
+
+        candidates = project_context_domain.spring_domain_candidates_at_commit(
+            self.root, source_commit
+        )
+        order_candidates = [
+            candidate
+            for candidate in candidates
+            if candidate["category"] == "business" and candidate["key"] == "order"
+        ]
+
+        self.assertEqual(len(order_candidates), 2)
+        self.assertEqual(
+            {candidate["module_root"] for candidate in order_candidates},
+            {"sales", "fulfillment"},
+        )
+        self.assertEqual(len({candidate["id"] for candidate in order_candidates}), 2)
+        self.assertFalse(
+            any(
+                path.startswith("tooling/")
+                for candidate in candidates
+                for path in candidate["member_paths"]
+            )
+        )
+        self.assertEqual(
+            {
+                candidate["key"]
+                for candidate in candidates
+                if candidate["category"] == "integration"
+            },
+            {"payment", "shipping"},
+        )
+
+    def test_spring_domain_id_stays_stable_when_sibling_module_is_added(self):
+        sales_entrypoint = "sales/src/main/java/com/sales/SalesApplication.java"
+        sales_order = "sales/src/main/java/com/sales/order/OrderService.java"
+        fulfillment_entrypoint = (
+            "fulfillment/src/main/java/com/fulfillment/FulfillmentApplication.java"
+        )
+        fulfillment_order = (
+            "fulfillment/src/main/java/com/fulfillment/order/OrderService.java"
+        )
+        before = project_context_domain.build_spring_domain_candidates(
+            [sales_entrypoint, sales_order],
+            [sales_entrypoint],
+            module_roots=("sales",),
+        )
+        after = project_context_domain.build_spring_domain_candidates(
+            [
+                sales_entrypoint,
+                sales_order,
+                fulfillment_entrypoint,
+                fulfillment_order,
+            ],
+            [sales_entrypoint, fulfillment_entrypoint],
+            module_roots=("sales", "fulfillment"),
+        )
+        before_sales = next(
+            candidate
+            for candidate in before
+            if candidate["module_root"] == "sales"
+            and candidate["key"] == "order"
+        )
+        after_sales = next(
+            candidate
+            for candidate in after
+            if candidate["module_root"] == "sales"
+            and candidate["key"] == "order"
+        )
+
+        self.assertEqual(before_sales["id"], after_sales["id"])
+        self.assertRegex(
+            before_sales["id"], r"^spring-domain:business:order@sales-[0-9a-f]{6}$"
+        )
+
+    def test_spring_domain_inventory_does_not_read_sensitive_sources(self):
+        source_commit = self.commit_files(
+            {
+                "build.gradle": (
+                    "plugins { id 'org.springframework.boot' version '3.5.0' }\n"
+                ),
+                "src/main/java/com/example/ExampleApplication.java": (
+                    "package com.example;\n"
+                    "@SpringBootApplication class ExampleApplication {}\n"
+                ),
+                "src/main/java/com/example/order/OrderController.java": (
+                    "package com.example.order;\nclass OrderController {}\n"
+                ),
+                "src/main/java/com/example/.secrets/Credential.java": (
+                    "package com.example;\nclass Credential {}\n"
+                ),
+            },
+            "add sensitive Spring source fixture",
+        )
+        requested_paths = []
+        git_show_many = project_context_domain.git_show_many
+
+        def capture_paths(root, commit, paths):
+            requested_paths.extend(paths)
+            return git_show_many(root, commit, paths)
+
+        with mock.patch.object(
+            project_context_domain,
+            "git_show_many",
+            side_effect=capture_paths,
+        ):
+            project_context_domain.spring_domain_candidates_at_commit(
+                self.root, source_commit
+            )
+
+        self.assertNotIn(
+            "src/main/java/com/example/.secrets/Credential.java",
+            requested_paths,
+        )
+
+    def test_spring_domain_inventory_uses_unbounded_module_entrypoints(self):
+        files = {
+            f"m{index:02d}/src/main/java/com/m{index:02d}/ModuleApplication.java": (
+                f"package com.m{index:02d};\n"
+                "@SpringBootApplication class ModuleApplication {}\n"
+            )
+            for index in range(33)
+        }
+        files[
+            "m32/src/main/java/com/m32/order/OrderService.java"
+        ] = "package com.m32.order;\nclass OrderService {}\n"
+        source_commit = self.commit_files(files, "add many Spring modules")
+
+        profile = project_context_profile.detect_project_profile(
+            self.root, source_commit
+        )
+        candidates = project_context_domain.spring_domain_candidates_at_commit(
+            self.root, source_commit, profile
+        )
+
+        self.assertEqual(profile["entrypoint_count"], 33)
+        self.assertEqual(len(profile["entrypoints"]), 32)
+        self.assertTrue(profile["entrypoints_truncated"])
+        self.assertTrue(
+            any(
+                candidate["module_root"] == "m32"
+                and candidate["category"] == "business"
+                and candidate["key"] == "order"
+                for candidate in candidates
+            )
+        )
+
+    def test_spring_domain_inventory_includes_reachable_gradle_library_modules(self):
+        source_commit = self.commit_files(
+            {
+                "settings.gradle.kts": (
+                    'include(":service", ":domain", ":shared:order-core", '
+                    '":policy", ":camelLib", ":tooling", ":codegen", '
+                    '":annotations", ":fixture", ":catalog-core")\n'
+                ),
+                "build.gradle.kts": (
+                    "subprojects {\n"
+                    "    dependencies {\n"
+                    '        implementation(project(":policy"))\n'
+                    '        implementation("org.springframework.boot:'
+                    'spring-boot-starter-security")\n'
+                    "    }\n"
+                    "}\n"
+                ),
+                "service/build.gradle.kts": (
+                    'plugins { id("java") }\n'
+                    "dependencies {\n"
+                    '    implementation(project(":domain"))\n'
+                    "    implementation(projects.camelLib)\n"
+                    "    implementation(customLibs.projects.catalogCore)\n"
+                    '    compileOnly(project(":codegen"))\n'
+                    '    compileOnlyApi(project(":annotations"))\n'
+                    '    integrationImplementation(project(":fixture"))\n'
+                    "}\n"
+                ),
+                "service/src/main/java/com/service/ServiceApplication.java": (
+                    "package com.service;\n"
+                    "@SpringBootApplication class ServiceApplication {}\n"
+                ),
+                "domain/build.gradle.kts": (
+                    'plugins { id("java-library") }\n'
+                    "dependencies { api(projects.shared.orderCore) }\n"
+                ),
+                "domain/src/main/java/com/domain/order/Order.java": (
+                    "package com.domain.order;\nclass Order {}\n"
+                ),
+                "shared/order-core/build.gradle.kts": (
+                    'plugins { id("java-library") }\n'
+                ),
+                "shared/order-core/src/main/java/com/shared/customer/Customer.java": (
+                    "package com.shared.customer;\nclass Customer {}\n"
+                ),
+                "policy/build.gradle.kts": 'plugins { id("java-library") }\n',
+                "policy/src/main/java/com/policy/rule/PolicyRule.java": (
+                    "package com.policy.rule;\nclass PolicyRule {}\n"
+                ),
+                "camelLib/build.gradle.kts": 'plugins { id("java-library") }\n',
+                "camelLib/src/main/java/com/camel/address/Address.java": (
+                    "package com.camel.address;\nclass Address {}\n"
+                ),
+                "tooling/build.gradle.kts": 'plugins { id("java") }\n',
+                "tooling/src/main/java/com/tooling/report/Report.java": (
+                    "package com.tooling.report;\nclass Report {}\n"
+                ),
+                "codegen/build.gradle.kts": 'plugins { id("java") }\n',
+                "codegen/src/main/java/com/codegen/schema/SchemaGenerator.java": (
+                    "package com.codegen.schema;\nclass SchemaGenerator {}\n"
+                ),
+                "annotations/build.gradle.kts": 'plugins { id("java") }\n',
+                "annotations/src/main/java/com/annotations/Marker.java": (
+                    "package com.annotations;\nclass Marker {}\n"
+                ),
+                "fixture/build.gradle.kts": 'plugins { id("java") }\n',
+                "fixture/src/main/java/com/fixture/sample/Sample.java": (
+                    "package com.fixture.sample;\nclass Sample {}\n"
+                ),
+                "catalog-core/build.gradle.kts": 'plugins { id("java") }\n',
+                "catalog-core/src/main/java/com/catalog/report/CatalogReport.java": (
+                    "package com.catalog.report;\nclass CatalogReport {}\n"
+                ),
+            },
+            "add reachable Spring library modules",
+        )
+
+        profile = project_context_profile.detect_project_profile(
+            self.root, source_commit
+        )
+        candidates = project_context_domain.spring_domain_candidates_at_commit(
+            self.root, source_commit, profile
+        )
+
+        self.assertEqual(
+            set(profile["module_roots"]),
+            {"service", "domain", "shared/order-core", "policy", "camelLib"},
+        )
+        self.assertIn("security", profile["capabilities"])
+        self.assertEqual(
+            set(profile["manifests"]),
+            {
+                "service/build.gradle.kts",
+                "domain/build.gradle.kts",
+                "shared/order-core/build.gradle.kts",
+                "policy/build.gradle.kts",
+                "camelLib/build.gradle.kts",
+            },
+        )
+        self.assertTrue(
+            {
+                ("domain", "order"),
+                ("shared/order-core", "customer"),
+                ("policy", "rule"),
+                ("camelLib", "address"),
+            }
+            <= {
+                (candidate["module_root"], candidate["key"])
+                for candidate in candidates
+            }
+        )
+        self.assertFalse(
+            any(
+                path.startswith(
+                    (
+                        "tooling/",
+                        "codegen/",
+                        "annotations/",
+                        "fixture/",
+                        "catalog-core/",
+                    )
+                )
+                for candidate in candidates
+                for path in candidate["member_paths"]
+            )
+        )
+
+    def test_root_spring_app_does_not_inherit_subprojects_dependencies(self):
+        source_commit = self.commit_files(
+            {
+                "build.gradle.kts": (
+                    'plugins { id("org.springframework.boot") version "3.5.0" }\n'
+                    "subprojects {\n"
+                    "    dependencies {\n"
+                    '        implementation(project(":policy"))\n'
+                    '        implementation("org.springframework.boot:'
+                    'spring-boot-starter-security")\n'
+                    "    }\n"
+                    "}\n"
+                ),
+                "src/main/java/com/example/ExampleApplication.java": (
+                    "package com.example;\n"
+                    "@SpringBootApplication class ExampleApplication {}\n"
+                ),
+                "src/main/java/com/example/order/OrderService.java": (
+                    "package com.example.order;\nclass OrderService {}\n"
+                ),
+                "policy/build.gradle.kts": 'plugins { id("java-library") }\n',
+                "policy/src/main/java/com/policy/rule/PolicyRule.java": (
+                    "package com.policy.rule;\nclass PolicyRule {}\n"
+                ),
+            },
+            "add root Spring app with child-only dependency",
+        )
+
+        profile = project_context_profile.detect_project_profile(
+            self.root, source_commit
+        )
+        candidates = project_context_domain.spring_domain_candidates_at_commit(
+            self.root, source_commit, profile
+        )
+
+        self.assertEqual(profile["module_roots"], ["."])
+        self.assertNotIn("security", profile["capabilities"])
+        self.assertFalse(
+            any(
+                path.startswith("policy/")
+                for candidate in candidates
+                for path in candidate["member_paths"]
+            )
+        )
+
     def test_spring_plan_requires_domain_completeness_review(self):
         spring_paths = {
             "build.gradle": "plugins { id 'org.springframework.boot' version '3.5.0' }\n",
@@ -663,12 +1107,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
                 "package com.example.inquiry;\n@RestController class InquiryController {}\n"
             ),
         }
-        for rel_path, content in spring_paths.items():
-            path = self.root / rel_path
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
-        self.git("add", *spring_paths)
-        self.git("commit", "-m", "add spring domains")
+        self.commit_files(spring_paths, "add spring domains")
         context = self.write_context()
         context.write_text(
             context.read_text(encoding="utf-8").replace(
@@ -715,13 +1154,9 @@ read_when: 실행 흐름 변경 또는 동작 검증
                 "package com.example.inquiry;\n@RestController class InquiryController {}\n"
             ),
         }
-        for rel_path, content in spring_paths.items():
-            path = self.root / rel_path
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
-        self.git("add", *spring_paths)
-        self.git("commit", "-m", "add Spring domain members")
-        source_commit = self.git("rev-parse", "HEAD")
+        source_commit = self.commit_files(
+            spring_paths, "add Spring domain members"
+        )
 
         completed = self.run_script(
             "project_context_update.py",
@@ -780,7 +1215,6 @@ read_when: 실행 흐름 변경 또는 동작 검증
                     }
                 },
                 [],
-                require_exact_entries=True,
             )
 
     def test_spring_domain_finalize_requires_and_records_dedicated_concepts(self):
@@ -796,13 +1230,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
                 "package com.example.inquiry;\n@RestController class InquiryController {}\n"
             ),
         }
-        for rel_path, content in spring_paths.items():
-            path = self.root / rel_path
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
-        self.git("add", *spring_paths)
-        self.git("commit", "-m", "add spring domains")
-        source_commit = self.git("rev-parse", "HEAD")
+        source_commit = self.commit_files(spring_paths, "add spring domains")
 
         context_dir = self.root / "docs/project-context/domains"
         context_dir.mkdir(parents=True)
@@ -866,6 +1294,7 @@ read_when: {title} 기능이나 상태 흐름을 변경할 때
         plan_path = project_context_update.write_temp_plan(
             self.root, project_context_update.DEFAULT_TEMP_PLAN, plan
         )
+        self.review_local_context_plan(plan_path)
         resolved_domain_entries = project_context_update.parse_domain_resolutions(
             plan_path.read_text(encoding="utf-8")
         )
@@ -1266,6 +1695,10 @@ read_when: {title} 기능이나 상태 흐름을 변경할 때
             "private/token",
             "private/token.txt",
             "token.dat",
+            "production.env",
+            "config/prod.env",
+            "app.env",
+            "config/APP.ENV",
             "app/insurance/coverage/PolicyService.ts",
             "backend/insurance/coverage/PolicyService.ts",
             "docs/coverage/insurance.md",
@@ -2130,7 +2563,6 @@ read_when: {title} 기능이나 상태 흐름을 변경할 때
         gitignore.write_text("/docs/project-context.md\n/docs/project-context/\n", encoding="utf-8")
         self.git("add", ".gitignore")
         self.git("commit", "-m", "ignore docs")
-        self.write_context()
         project_context_update.write_temp_plan(
             self.root,
             project_context_update.DEFAULT_TEMP_PLAN,
@@ -2140,6 +2572,7 @@ read_when: {title} 기능이나 상태 흐름을 변경할 때
                 project_context_update.DEFAULT_METADATA,
             ),
         )
+        self.write_context()
         metadata_path = self.root / project_context_update.DEFAULT_METADATA
         (self.root / "app.py").write_text("print('dirty')\n", encoding="utf-8")
         fresh_hash = project_context_update.docs_content_hash(
@@ -2170,6 +2603,181 @@ read_when: {title} 기능이나 상태 흐름을 변경할 때
             gitignore.read_text(encoding="utf-8"),
             "/docs/project-context.md\n/docs/project-context/\n",
         )
+
+    def test_metadata_less_plan_flags_existing_local_concepts(self):
+        self.commit_files({".gitignore": "docs/\n"}, "ignore local context")
+        self.write_multi_context()
+
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        self.assertEqual(
+            set(plan["local_only_context_drift"]),
+            {
+                "docs/project-context/architecture/index.md",
+                "docs/project-context/architecture/overview.md",
+                "docs/project-context/workflows/index.md",
+                "docs/project-context/workflows/overview.md",
+            },
+        )
+        self.assertIn("review-local-only-context-drift", plan["required_actions"])
+
+    def test_metadata_less_init_accepts_context_created_after_plan(self):
+        self.commit_files({".gitignore": "docs/\n"}, "ignore local context")
+        initial_plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+        plan_path = project_context_update.write_temp_plan(
+            self.root, project_context_update.DEFAULT_TEMP_PLAN, initial_plan
+        )
+        self.write_multi_context()
+        current_plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        self.assertTrue(current_plan["local_only_context_drift"])
+        resolutions = project_context_update.resolve_local_context_drift(
+            current_plan, plan_path.read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            {entry["path"] for entry in resolutions},
+            {
+                "docs/project-context/architecture/index.md",
+                "docs/project-context/architecture/overview.md",
+                "docs/project-context/workflows/index.md",
+                "docs/project-context/workflows/overview.md",
+            },
+        )
+        self.assertTrue(
+            all(entry["resolution"] == "reviewed" for entry in resolutions)
+        )
+
+    def test_metadata_less_plan_rejects_removed_baseline_entry(self):
+        self.commit_files({".gitignore": "docs/\n"}, "ignore local context")
+        self.write_multi_context()
+        plan_path = project_context_update.write_temp_plan(
+            self.root,
+            project_context_update.DEFAULT_TEMP_PLAN,
+            project_context_update.build_plan(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+            ),
+        )
+        markdown = plan_path.read_text(encoding="utf-8")
+        entries = project_context_update.parse_local_context_resolutions(markdown)
+        entries.pop()
+        start = markdown.index(project_context_update.LOCAL_CONTEXT_START_MARKER)
+        end = (
+            markdown.index(project_context_update.LOCAL_CONTEXT_END_MARKER)
+            + len(project_context_update.LOCAL_CONTEXT_END_MARKER)
+        )
+        replacement = "\n".join(
+            [
+                project_context_update.LOCAL_CONTEXT_START_MARKER,
+                "```json",
+                *project_context_update.safe_json_dumps(entries).splitlines(),
+                "```",
+                project_context_update.LOCAL_CONTEXT_END_MARKER,
+            ]
+        )
+        plan_path.write_text(
+            markdown[:start] + replacement + markdown[end:], encoding="utf-8"
+        )
+        current_plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        with self.assertRaisesRegex(ValueError, "baseline was altered"):
+            project_context_update.resolve_local_context_drift(
+                current_plan, plan_path.read_text(encoding="utf-8")
+            )
+
+    def test_update_plan_rejects_metadata_presence_tampering(self):
+        self.write_context()
+        self.record()
+        plan_path = project_context_update.write_temp_plan(
+            self.root,
+            project_context_update.DEFAULT_TEMP_PLAN,
+            project_context_update.build_plan(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+            ),
+        )
+        tampered_plan = plan_path.read_text(encoding="utf-8").replace(
+            "- metadata_present: true",
+            "- metadata_present: false",
+        )
+        current_plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        with self.assertRaisesRegex(ValueError, "baseline changed"):
+            project_context_update.resolve_local_context_drift(
+                current_plan, tampered_plan
+            )
+
+    def test_update_plan_does_not_become_init_when_metadata_is_removed(self):
+        self.write_context()
+        self.record()
+        plan_path = project_context_update.write_temp_plan(
+            self.root,
+            project_context_update.DEFAULT_TEMP_PLAN,
+            project_context_update.build_plan(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+            ),
+        )
+        (self.root / project_context_update.DEFAULT_METADATA).unlink()
+        foreign = self.root / "docs/project-context/foreign/overview.md"
+        foreign.parent.mkdir(parents=True)
+        foreign.write_text("# Foreign context\n", encoding="utf-8")
+        current_plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        with self.assertRaisesRegex(ValueError, "baseline changed"):
+            project_context_update.resolve_local_context_drift(
+                current_plan, plan_path.read_text(encoding="utf-8")
+            )
+
+    def test_init_plan_rejects_metadata_created_by_another_run(self):
+        plan_path = project_context_update.write_temp_plan(
+            self.root,
+            project_context_update.DEFAULT_TEMP_PLAN,
+            project_context_update.build_plan(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+            ),
+        )
+        self.write_context()
+        self.record()
+        current_plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        with self.assertRaisesRegex(ValueError, "baseline changed"):
+            project_context_update.resolve_local_context_drift(
+                current_plan, plan_path.read_text(encoding="utf-8")
+            )
 
     def test_finalize_does_not_auto_adopt_unrecorded_local_only_context_page(self):
         self.write_context()
@@ -2776,6 +3384,43 @@ read_when: 주문 처리 동작을 변경할 때
 
         self.assertEqual(metadata_path.read_bytes(), original_metadata)
 
+    def test_plan_rejects_unresolvable_context_source_commit(self):
+        context = self.write_context()
+        invalid_source = "f" * 40
+        context.write_text(
+            project_context_update.set_frontmatter_field(
+                context.read_text(encoding="utf-8"),
+                "source_commit",
+                invalid_source,
+            ),
+            encoding="utf-8",
+        )
+
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        self.assertEqual(
+            plan["context_lineage_conflict"]["source"],
+            project_context_update.DEFAULT_DOC,
+        )
+        self.assertEqual(
+            plan["context_lineage_conflict"]["source_commit"], invalid_source
+        )
+        self.assertEqual(plan["recommended_action"], "reinitialize-diverged-context")
+        with self.assertRaisesRegex(ValueError, "cannot resolve existing project context"):
+            project_context_update.finalize_context(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+                "update",
+                False,
+                None,
+                source_commit=self.git("rev-parse", "HEAD"),
+            )
+
     def test_foreign_metadata_is_not_hidden_by_a_current_document_source(self):
         original_branch = self.git("branch", "--show-current")
         self.git("checkout", "-b", "foreign-metadata")
@@ -2820,7 +3465,7 @@ read_when: 주문 처리 동작을 변경할 때
             )
         self.assertEqual(metadata_path.read_bytes(), original_metadata)
 
-    def test_planner_falls_back_to_document_when_metadata_commits_are_invalid(self):
+    def test_planner_rejects_unresolvable_metadata_source_commit(self):
         self.write_context()
         self.record()
         metadata_path = self.root / project_context_update.DEFAULT_METADATA
@@ -2836,8 +3481,15 @@ read_when: 주문 처리 동작을 변경할 때
             project_context_update.DEFAULT_METADATA,
         )
 
-        self.assertEqual(plan["previous_commit_source"], "docs/project-context.md")
-        self.assertEqual(plan["previous_commit"], self.git("rev-parse", "HEAD"))
+        self.assertEqual(
+            plan["context_lineage_conflict"]["source"],
+            "docs/project-context/.metadata.json#source_commit",
+        )
+        self.assertEqual(
+            plan["context_lineage_conflict"]["source_commit"], "cafebabe"
+        )
+        self.assertIsNone(plan["previous_commit"])
+        self.assertEqual(plan["recommended_action"], "reinitialize-diverged-context")
 
     def test_reverted_committed_source_change_advances_reviewed_commit(self):
         self.write_context()
@@ -2909,14 +3561,15 @@ read_when: 주문 처리 동작을 변경할 때
         self.assertTrue(result["review_only"])
         self.assertEqual(result["reviewed_commit"], current_head)
 
-    def test_record_repairs_source_metadata_from_document_frontmatter(self):
+    def test_record_preserves_unresolvable_source_metadata(self):
         self.write_context()
-        initial_metadata = self.record()
+        self.record()
         metadata_path = self.root / project_context_update.DEFAULT_METADATA
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
         metadata["source_commit"] = "deadbeef"
         metadata["source_commit_short"] = "deadbeef"
         metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+        original_metadata = metadata_path.read_bytes()
         before_hash = project_context_update.docs_content_hash(
             self.root,
             project_context_update.discover_docs(
@@ -2924,26 +3577,17 @@ read_when: 주문 처리 동작을 변경할 때
             ),
         )
 
-        result = project_context_update.record_metadata(
-            self.root,
-            project_context_update.DEFAULT_DOC,
-            project_context_update.DEFAULT_METADATA,
-            "update",
-            True,
-            before_hash,
-        )
-        persisted = json.loads(metadata_path.read_text(encoding="utf-8"))
-        code, messages, warnings = validate_project_context.validate(
-            self.root, validate_project_context.DEFAULT_DOC
-        )
+        with self.assertRaisesRegex(ValueError, "cannot resolve existing project context"):
+            project_context_update.record_metadata(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+                "update",
+                True,
+                before_hash,
+            )
 
-        self.assertTrue(result["review_only"])
-        self.assertEqual(persisted["source_commit"], initial_metadata["source_commit"])
-        self.assertEqual(
-            persisted["source_commit_short"],
-            self.git("rev-parse", "--short", initial_metadata["source_commit"]),
-        )
-        self.assertEqual(code, 0, (messages, warnings))
+        self.assertEqual(metadata_path.read_bytes(), original_metadata)
 
     def test_document_source_commit_requires_canonical_full_oid(self):
         context = self.write_context()
@@ -4185,6 +4829,7 @@ read_when: 주문 처리 동작을 변경할 때
     def test_wiki_migration_ignores_dirty_source_and_preserves_it(self):
         self.write_legacy_multi_context()
         (self.root / "app.py").write_text("print('dirty')\n", encoding="utf-8")
+        self.write_reviewed_local_context_plan()
 
         result = project_context_update.apply_wiki_migration(
             self.root, project_context_update.DEFAULT_DOC, "update"
@@ -4299,6 +4944,7 @@ read_when: 주문 처리 동작을 변경할 때
         self.git("add", "scripts/deploy.sh")
         self.git("commit", "-m", "add deployment script")
         self.write_legacy_multi_context()
+        self.write_reviewed_local_context_plan()
 
         result = project_context_update.apply_wiki_migration(
             self.root, project_context_update.DEFAULT_DOC, "update"
@@ -4354,6 +5000,7 @@ read_when: 주문 처리 동작을 변경할 때
         self.git("add", "scripts/deploy.sh")
         self.git("commit", "-m", "add deployment script")
         self.write_legacy_multi_context()
+        self.write_reviewed_local_context_plan()
 
         completed = self.run_script(
             "project_context_update.py",
@@ -4377,13 +5024,9 @@ read_when: 주문 처리 동작을 변경할 때
                 "package com.example.vendor;\n@RestController class VendorController {}\n"
             ),
         }
-        for rel_path, content in spring_paths.items():
-            path = self.root / rel_path
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
-        self.git("add", *spring_paths)
-        self.git("commit", "-m", "add Spring domain")
+        self.commit_files(spring_paths, "add Spring domain")
         self.write_legacy_multi_context()
+        self.write_reviewed_local_context_plan()
 
         completed = self.run_script(
             "project_context_update.py",
@@ -4413,6 +5056,7 @@ read_when: 주문 처리 동작을 변경할 때
         self.git("add", ".gitignore")
         self.git("commit", "-m", "ignore docs")
         self.write_legacy_multi_context()
+        self.write_reviewed_local_context_plan()
 
         result = project_context_update.apply_wiki_migration(
             self.root, project_context_update.DEFAULT_DOC, "update"
@@ -4428,6 +5072,7 @@ read_when: 주문 처리 동작을 변경할 때
 
     def test_wiki_migration_rolls_back_partial_destination_write(self):
         self.write_legacy_multi_context()
+        self.write_reviewed_local_context_plan()
         before = self.snapshot_docs_tree()
         failure_target = (
             self.root / "docs/project-context/workflows/overview.md"
@@ -4457,6 +5102,7 @@ read_when: 주문 처리 동작을 변경할 때
 
     def test_wiki_migration_rolls_back_after_metadata_failure(self):
         self.write_legacy_multi_context()
+        self.write_reviewed_local_context_plan()
         before = self.snapshot_docs_tree()
 
         with mock.patch.object(
@@ -4477,6 +5123,7 @@ read_when: 주문 처리 동작을 변경할 때
 
     def test_legacy_wiki_migration_preserves_content_and_rewrites_links(self):
         self.write_legacy_multi_context()
+        self.write_reviewed_local_context_plan()
 
         result = project_context_update.apply_wiki_migration(
             self.root, project_context_update.DEFAULT_DOC, "update"
@@ -4521,6 +5168,7 @@ read_when: 주문 처리 동작을 변경할 때
             ),
             encoding="utf-8",
         )
+        self.write_reviewed_local_context_plan()
 
         result = project_context_update.apply_wiki_migration(
             self.root, project_context_update.DEFAULT_DOC, "update"
@@ -4543,6 +5191,7 @@ read_when: 주문 처리 동작을 변경할 때
         (self.root / "app.py").write_text("print('unreviewed')\n", encoding="utf-8")
         self.git("add", "app.py")
         self.git("commit", "-m", "unreviewed source change")
+        self.write_reviewed_local_context_plan()
 
         project_context_update.apply_wiki_migration(
             self.root, project_context_update.DEFAULT_DOC, "update"
@@ -5724,7 +6373,7 @@ read_when: 주문 처리 동작을 변경할 때
 
     def test_finalize_cli_reports_home_concepts_and_indexes_separately(self):
         self.write_multi_context()
-        project_context_update.write_temp_plan(
+        plan_path = project_context_update.write_temp_plan(
             self.root,
             project_context_update.DEFAULT_TEMP_PLAN,
             project_context_update.build_plan(
@@ -5733,6 +6382,7 @@ read_when: 주문 처리 동작을 변경할 때
                 project_context_update.DEFAULT_METADATA,
             ),
         )
+        self.review_local_context_plan(plan_path)
         before_hash = project_context_update.docs_content_hash(
             self.root,
             project_context_update.discover_docs(
@@ -5999,6 +6649,83 @@ public class Application {}
         )
         self.assertNotIn("private.invalid", rendered)
         self.assertNotIn("should-not-leak", rendered)
+
+    def test_spring_profile_resolves_gradle_version_catalog_aliases(self):
+        source_commit = self.commit_files(
+            {
+                "gradle/libs.versions.toml": """[versions]
+spring-boot = "3.5.0"
+
+[plugins]
+spring-boot = { id = "org.springframework.boot", version.ref = "spring-boot" }
+
+[libraries]
+spring-web = { module = "org.springframework.boot:spring-boot-starter-web", version.ref = "spring-boot" }
+spring-batch = { module = "org.springframework.boot:spring-boot-starter-batch", version.ref = "spring-boot" }
+flyway-core = { module = "org.flywaydb:flyway-core", version = "11.0.0" }
+spring-security-test = { module = "org.springframework.security:spring-security-test", version = "6.5.0" }
+""",
+                "build.gradle.kts": """plugins {
+    alias(libs.plugins.spring.boot)
+}
+dependencies {
+    implementation(libs.spring.web)
+    implementation(libs.spring.batch)
+    runtimeOnly(libs.flyway.core)
+    testImplementation(libs.spring.security.test)
+}
+""",
+            },
+            "add Gradle version catalog Spring fixture",
+        )
+
+        profile = project_context_profile.detect_project_profile(
+            self.root, source_commit
+        )
+
+        self.assertEqual(profile["manifests"], ["build.gradle.kts"])
+        self.assertTrue(
+            {"batch", "flyway", "web"} <= set(profile["capabilities"])
+        )
+        self.assertNotIn("security", profile["capabilities"])
+
+    def test_spring_profile_rejects_partially_malformed_version_catalog(self):
+        plugins, libraries = project_context_profile._parse_version_catalog(
+            """[plugins]
+spring-boot = { id = "org.springframework.boot", version = "3.5.0" }
+this is invalid
+
+[libraries]
+spring-web = "org.springframework.boot:spring-boot-starter-web:3.5.0"
+"""
+        )
+
+        self.assertEqual(plugins, {})
+        self.assertEqual(libraries, {})
+
+    def test_spring_profile_ignores_inactive_version_catalog_plugin(self):
+        source_commit = self.commit_files(
+            {
+                "gradle/libs.versions.toml": """[plugins]
+spring-boot = { id = "org.springframework.boot", version = "3.5.0" }
+
+[libraries]
+spring-security = { module = "org.springframework.boot:spring-boot-starter-security", version = "3.5.0" }
+""",
+                "build.gradle.kts": """plugins {
+    alias(libs.plugins.spring.boot) apply false
+}
+dependencies {
+    testImplementation(libs.spring.security)
+}
+""",
+            },
+            "add inactive Gradle version catalog fixture",
+        )
+
+        self.assertIsNone(
+            project_context_profile.detect_project_profile(self.root, source_commit)
+        )
 
     def test_spring_profile_detects_maven_and_kotlin_gradle_without_language_false_positive(self):
         pom = self.root / "service" / "pom.xml"

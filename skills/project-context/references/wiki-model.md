@@ -33,7 +33,7 @@ coverage candidate는 문서 taxonomy가 아니다. 여러 candidate를 하나�
 
 ## Spring 도메인 완전성
 
-Spring profile에서는 coverage와 별도로 committed Java/Kotlin production path에서 domain candidate를 만든다. feature package와 Controller·Service·Repository·entity type family를 기준으로 기술 layer를 가로질러 묶고, batch·외부 연동·보안 경계는 별도 후보로 유지한다. 후보는 경로 기반 조사 목록이며 업무 의미를 기계적으로 증명하지 않는다.
+Spring profile에서는 coverage와 별도로 Spring module 안의 committed Java/Kotlin production source에서 domain candidate를 만든다. feature package와 최상위 Controller·Service·Repository·entity·Client·Gateway type family를 기준으로 기술 layer를 가로질러 묶고, batch·외부 연동·보안 경계는 업무 key별 후보로 유지한다. root가 아닌 module 후보 ID는 처음부터 module qualifier를 포함하므로 같은 이름의 sibling 추가가 기존 ID를 바꾸지 않는다. 같은 이름도 module이 다르면 별도 후보며, 비-Spring sibling module은 제외한다. 후보는 결정적 조사 목록이며 업무 의미를 기계적으로 증명하지 않는다.
 
 각 후보는 다음 중 하나로 해소한다.
 

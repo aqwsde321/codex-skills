@@ -1,19 +1,18 @@
 from __future__ import annotations
 
-import io
 import os
 import re
 import subprocess
-import tarfile
 from pathlib import PurePosixPath
 
-from project_context_coverage import is_context_relevant_path
+from project_context_coverage import committed_tree_paths, is_context_relevant_path
+from project_context_repository import git_show_many
 from project_context_safety import run_git_bytes
 
 
-PROFILE_VERSION = 1
+PROFILE_VERSION = 2
 MAX_REPORTED_PATHS = 32
-MAX_ARCHIVE_PATHS = 256
+GIT_GREP_CHUNK_SIZE = 256
 NON_PRODUCTION_SOURCE_SEGMENTS = {
     "build",
     "docs",
@@ -59,6 +58,22 @@ GRADLE_BOOT_STARTER_RE = re.compile(
     r"['\"]org[.]springframework[.]boot:spring-boot-starter(?:-[^'\"]+)?[^'\"]*['\"]",
     re.IGNORECASE,
 )
+GRADLE_PLUGIN_ALIAS_RE = re.compile(
+    r"\balias\s*[(]\s*libs[.]plugins[.]([A-Za-z0-9_.]+)\s*[)]"
+)
+GRADLE_LIBRARY_ALIAS_RE = re.compile(
+    r"\blibs[.](?!plugins(?:[.]|\b)|bundles(?:[.]|\b)|versions(?:[.]|\b))"
+    r"([A-Za-z0-9_.]+)"
+)
+GRADLE_PROJECT_DEPENDENCY_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])project\s*[(]\s*(?:path\s*[:=]\s*)?"
+    r"['\"](?P<path>:[A-Za-z0-9_.:-]+)['\"]"
+)
+GRADLE_PROJECTS_ACCESSOR_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])projects"
+    r"(?P<path>(?:[.][A-Za-z_][A-Za-z0-9_]*)+)"
+)
+VERSION_CATALOG_SUFFIX = "gradle/libs.versions.toml"
 MAVEN_SPRING_RE = re.compile(
     r"<groupId>\s*org[.]springframework[.]boot\s*</groupId>\s*"
     r"<artifactId>\s*spring-boot-(?:starter(?:-[^<\s]+)?|dependencies|maven-plugin)\s*</artifactId>",
@@ -158,43 +173,10 @@ CAPABILITY_INSPECTION_TARGETS = {
 }
 
 
-def _tree_paths(root, commit: str) -> list[str]:
-    output = run_git_bytes(
-        root,
-        ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit],
-    )
-    return sorted(os.fsdecode(path) for path in output.split(b"\0") if path)
-
-
 def _git_text(root, commit: str, path: str) -> str:
     return run_git_bytes(root, ["show", f"{commit}:{path}"]).decode(
         "utf-8", errors="replace"
     )
-
-
-def _git_texts(root, commit: str, paths: list[str]) -> dict[str, str]:
-    texts = {}
-    for offset in range(0, len(paths), MAX_ARCHIVE_PATHS):
-        chunk = paths[offset : offset + MAX_ARCHIVE_PATHS]
-        result = subprocess.run(
-            ["git", "--no-pager", "archive", "--format=tar", commit, "--", *chunk],
-            cwd=root,
-            check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env={**os.environ, "GIT_LITERAL_PATHSPECS": "1"},
-        )
-        if result.returncode != 0:
-            message = result.stderr.decode(errors="replace").strip() or "unknown git error"
-            raise ValueError(f"git archive failed: {message}")
-        with tarfile.open(fileobj=io.BytesIO(result.stdout), mode="r:") as archive:
-            for member in archive.getmembers():
-                if not member.isfile():
-                    continue
-                source = archive.extractfile(member)
-                if source is not None:
-                    texts[member.name] = source.read().decode("utf-8", errors="replace")
-    return texts
 
 
 def _git_grep_source_paths(
@@ -204,8 +186,8 @@ def _git_grep_source_paths(
     paths: list[str],
 ) -> list[str]:
     matches = set()
-    for offset in range(0, len(paths), MAX_ARCHIVE_PATHS):
-        chunk = paths[offset : offset + MAX_ARCHIVE_PATHS]
+    for offset in range(0, len(paths), GIT_GREP_CHUNK_SIZE):
+        chunk = paths[offset : offset + GIT_GREP_CHUNK_SIZE]
         args = ["git", "--no-pager", "grep", "-l", "-z", "-F"]
         for marker in markers:
             args.extend(["-e", marker])
@@ -248,7 +230,7 @@ def _spring_entrypoints(root, commit: str, paths: list[str]) -> list[str]:
         for path in candidates
         if _is_production_source_path(path)
         and SPRING_APPLICATION_RE.search(
-            _source_code_only(_git_text(root, commit, path))
+            source_code_only(_git_text(root, commit, path))
         )
     ]
 
@@ -257,7 +239,224 @@ def _without_manifest_comments(text: str) -> str:
     return MANIFEST_COMMENT_RE.sub("", text)
 
 
-def _source_code_only(text: str) -> str:
+def _catalog_accessor(alias: str) -> str:
+    return ".".join(
+        segment for segment in re.split(r"[-_.]+", alias) if segment
+    )
+
+
+def _catalog_coordinate(value: object) -> str | None:
+    if isinstance(value, str):
+        parts = value.split(":")
+        if len(parts) < 2:
+            return None
+        group, name = parts[:2]
+    elif isinstance(value, dict):
+        module = value.get("module")
+        if isinstance(module, str):
+            parts = module.split(":")
+            if len(parts) != 2:
+                return None
+            group, name = parts
+        else:
+            group = value.get("group")
+            name = value.get("name")
+            if not isinstance(group, str) or not isinstance(name, str):
+                return None
+    else:
+        return None
+    if not all(
+        re.fullmatch(r"[A-Za-z0-9_.-]+", part or "")
+        for part in (group, name)
+    ):
+        return None
+    return f"{group}:{name}"
+
+
+def _catalog_plugin_id(value: object) -> str | None:
+    if not isinstance(value, dict):
+        return None
+    plugin_id = value.get("id")
+    if not isinstance(plugin_id, str) or not re.fullmatch(
+        r"[A-Za-z0-9_.-]+", plugin_id
+    ):
+        return None
+    return plugin_id
+
+
+def _without_toml_comment(line: str) -> str:
+    quote = ""
+    escaped = False
+    for index, char in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if quote == '"' and char == "\\":
+            escaped = True
+            continue
+        if char in {'"', "'"}:
+            quote = "" if quote == char else char if not quote else quote
+            continue
+        if char == "#" and not quote:
+            return line[:index]
+    return line
+
+
+def _toml_collection_balance(value: str) -> tuple[int, int]:
+    quote = ""
+    escaped = False
+    braces = 0
+    brackets = 0
+    for char in value:
+        if escaped:
+            escaped = False
+            continue
+        if quote == '"' and char == "\\":
+            escaped = True
+            continue
+        if char in {'"', "'"}:
+            quote = "" if quote == char else char if not quote else quote
+            continue
+        if not quote:
+            braces += (char == "{") - (char == "}")
+            brackets += (char == "[") - (char == "]")
+    return braces, brackets
+
+
+def _toml_string(value: str) -> str | None:
+    value = value.strip()
+    if len(value) < 2 or value[0] not in {'"', "'"} or value[-1] != value[0]:
+        return None
+    inner = value[1:-1]
+    if value[0] == '"':
+        inner = re.sub(r"\\([\\\"])", r"\1", inner)
+    return inner
+
+
+def _toml_inline_field(value: str, field: str) -> str | None:
+    match = re.search(
+        rf"(?:^|[,{{])\s*{re.escape(field)}\s*=\s*"
+        rf"(?P<value>\"(?:\\.|[^\"])*\"|'[^']*')",
+        value,
+    )
+    return _toml_string(match.group("value")) if match else None
+
+
+def _parse_conventional_version_catalog(
+    text: str,
+) -> tuple[dict[str, str], dict[str, str]]:
+    aliases = {"plugins": {}, "libraries": {}}
+    collisions = {"plugins": set(), "libraries": set()}
+    section = ""
+    statement = ""
+
+    def add_statement(kind: str, value: str) -> bool:
+        raw_alias, separator, raw_value = value.partition("=")
+        if not separator:
+            return False
+        alias = raw_alias.strip()
+        if len(alias) >= 2 and alias[0] in {'"', "'"} and alias[-1] == alias[0]:
+            alias = alias[1:-1]
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", alias):
+            return False
+        if kind == "plugins":
+            plugin_id = _toml_inline_field(raw_value, "id")
+            parsed = _catalog_plugin_id({"id": plugin_id})
+        else:
+            parsed = _toml_string(raw_value)
+            if parsed is None:
+                module = _toml_inline_field(raw_value, "module")
+                group = _toml_inline_field(raw_value, "group")
+                name = _toml_inline_field(raw_value, "name")
+                parsed = module or (f"{group}:{name}" if group and name else None)
+            parsed = _catalog_coordinate(parsed)
+        if parsed is None:
+            return False
+        accessor = _catalog_accessor(alias)
+        if accessor in collisions[kind]:
+            return True
+        if accessor in aliases[kind]:
+            aliases[kind].pop(accessor)
+            collisions[kind].add(accessor)
+            return True
+        aliases[kind][accessor] = parsed
+        return True
+
+    for raw_line in text.splitlines():
+        line = _without_toml_comment(raw_line).strip()
+        if not statement and re.fullmatch(r"\[[^][]+\]", line):
+            section = line[1:-1].strip()
+            if section.startswith(("plugins.", "libraries.")):
+                return {}, {}
+            continue
+        if not line:
+            continue
+        if not statement and "=" not in line:
+            return {}, {}
+        statement = f"{statement} {line}".strip()
+        braces, brackets = _toml_collection_balance(statement)
+        if braces < 0 or brackets < 0:
+            return {}, {}
+        if braces > 0 or brackets > 0:
+            continue
+        if section in aliases:
+            if not add_statement(section, statement):
+                return {}, {}
+        else:
+            key, separator, value = statement.partition("=")
+            if not separator or not key.strip() or not value.strip():
+                return {}, {}
+        statement = ""
+    if statement:
+        return {}, {}
+    # ponytail: the deterministic parser accepts conventional catalog assignments;
+    # revisit when multiline string aliases become part of supported Gradle catalogs.
+    return aliases["plugins"], aliases["libraries"]
+
+
+def _parse_version_catalog(text: str) -> tuple[dict[str, str], dict[str, str]]:
+    return _parse_conventional_version_catalog(text)
+
+
+def _catalog_root(path: str) -> str | None:
+    if path == VERSION_CATALOG_SUFFIX:
+        return ""
+    suffix = f"/{VERSION_CATALOG_SUFFIX}"
+    return path[: -len(suffix)] if path.endswith(suffix) else None
+
+
+def _nearest_version_catalog(
+    manifest_path: str,
+    catalog_paths: list[str],
+) -> str | None:
+    candidates = []
+    for path in catalog_paths:
+        catalog_root = _catalog_root(path)
+        if catalog_root is None:
+            continue
+        if not catalog_root or manifest_path.startswith(f"{catalog_root}/"):
+            candidates.append((len(PurePosixPath(catalog_root).parts), path))
+    return max(candidates)[1] if candidates else None
+
+
+def _expand_gradle_catalog_aliases(
+    text: str,
+    plugin_aliases: dict[str, str],
+    library_aliases: dict[str, str],
+) -> str:
+    def plugin_replacement(match: re.Match[str]) -> str:
+        plugin_id = plugin_aliases.get(match.group(1))
+        return f'id "{plugin_id}"' if plugin_id else match.group(0)
+
+    def library_replacement(match: re.Match[str]) -> str:
+        module = library_aliases.get(match.group(1))
+        return f'"{module}"' if module else match.group(0)
+
+    expanded = GRADLE_PLUGIN_ALIAS_RE.sub(plugin_replacement, text)
+    return GRADLE_LIBRARY_ALIAS_RE.sub(library_replacement, expanded)
+
+
+def source_code_only(text: str) -> str:
     result = []
     state = "code"
     index = 0
@@ -358,17 +557,21 @@ def _without_inactive_gradle_plugins(text: str) -> str:
     return "".join(masked)
 
 
-def _gradle_runtime_dependencies(text: str) -> str:
+def _gradle_runtime_dependencies(text: str, *, project_scope: bool = False) -> str:
     dependency_suffixes = (
-        "annotationprocessor",
-        "api",
-        "compile",
-        "compileonly",
-        "developmentonly",
-        "implementation",
-        "kapt",
-        "runtime",
-        "runtimeonly",
+        ("api", "compile", "implementation", "runtime", "runtimeonly")
+        if project_scope
+        else (
+            "annotationprocessor",
+            "api",
+            "compile",
+            "compileonly",
+            "developmentonly",
+            "implementation",
+            "kapt",
+            "runtime",
+            "runtimeonly",
+        )
     )
     declarations = []
     selected_until = -1
@@ -376,7 +579,10 @@ def _gradle_runtime_dependencies(text: str) -> str:
         if match.start() < selected_until:
             continue
         configuration = match.group(0).casefold()
-        if "test" in configuration or not configuration.endswith(
+        if project_scope:
+            if configuration not in dependency_suffixes:
+                continue
+        elif "test" in configuration or not configuration.endswith(
             dependency_suffixes
         ):
             continue
@@ -416,7 +622,122 @@ def _gradle_runtime_dependencies(text: str) -> str:
     return "\n".join(declarations)
 
 
-def _active_manifest_text(path: str, text: str) -> str:
+def _gradle_project_dependency_roots(
+    active_manifest_text: str, repository_roots: tuple[str, ...]
+) -> set[str]:
+    runtime_text = _gradle_runtime_dependencies(
+        _without_manifest_comments(active_manifest_text), project_scope=True
+    )
+    roots = {
+        match.group("path").strip(":").replace(":", "/")
+        for match in GRADLE_PROJECT_DEPENDENCY_RE.finditer(runtime_text)
+    }
+    repository_root_set = set(repository_roots)
+    for match in GRADLE_PROJECTS_ACCESSOR_RE.finditer(runtime_text):
+        literal = match.group("path").lstrip(".").replace(".", "/")
+        kebab = "/".join(
+            re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", segment).casefold()
+            for segment in match.group("path").lstrip(".").split(".")
+        )
+        matches = {literal, kebab} & repository_root_set
+        if len(matches) == 1:
+            roots.update(matches)
+    return {root for root in roots if root}
+
+
+def _gradle_inherited_project_blocks(text: str) -> list[tuple[str, int, int]]:
+    masked = source_code_only(text)
+    blocks = []
+    for match in re.finditer(
+        r"(?<![A-Za-z0-9_.])(allprojects|subprojects)\s*[{]", masked
+    ):
+        open_brace = masked.find("{", match.start(), match.end())
+        depth = 0
+        end = -1
+        for index in range(open_brace, len(masked)):
+            depth += (masked[index] == "{") - (masked[index] == "}")
+            if depth == 0:
+                end = index
+                break
+        if end < 0:
+            continue
+        blocks.append((match.group(1), match.start(), end + 1))
+    return blocks
+
+
+def _gradle_inherited_project_dependency_roots(
+    text: str, repository_roots: tuple[str, ...]
+) -> tuple[set[str], set[str]]:
+    inherited = {"allprojects": set(), "subprojects": set()}
+    for kind, start, end in _gradle_inherited_project_blocks(text):
+        open_brace = text.find("{", start, end)
+        inherited[kind].update(
+            _gradle_project_dependency_roots(
+                text[open_brace + 1 : end - 1], repository_roots
+            )
+        )
+    return inherited["allprojects"], inherited["subprojects"]
+
+
+def _without_gradle_inherited_blocks(text: str) -> str:
+    masked = list(text)
+    for _, start, end in _gradle_inherited_project_blocks(text):
+        for index in range(start, end):
+            if masked[index] not in "\r\n":
+                masked[index] = " "
+    return "".join(masked)
+
+
+def _effective_manifest_texts(
+    module_roots: tuple[str, ...],
+    manifests: list[str],
+    manifest_texts: dict[str, str],
+    manifest_aliases: dict[str, tuple[dict[str, str], dict[str, str]]],
+) -> list[str]:
+    manifests_by_root: dict[str, list[str]] = {}
+    for path in manifests:
+        manifests_by_root.setdefault(_manifest_root(path), []).append(path)
+    effective: list[str] = []
+    seen: set[str] = set()
+
+    def add(path: str, text: str) -> None:
+        active = _active_manifest_text(
+            path, text, *manifest_aliases.get(path, ({}, {}))
+        )
+        if active and active not in seen:
+            seen.add(active)
+            effective.append(active)
+
+    for module_root in module_roots:
+        for path in manifests_by_root.get(module_root, []):
+            text = manifest_texts.get(path, "")
+            add(
+                path,
+                _without_gradle_inherited_blocks(text)
+                if PurePosixPath(path).name.startswith("build.gradle")
+                else text,
+            )
+        for owner_root, owner_manifests in manifests_by_root.items():
+            same_module = owner_root == module_root
+            descendant = not owner_root or module_root.startswith(f"{owner_root}/")
+            if not same_module and not descendant:
+                continue
+            for path in owner_manifests:
+                if not PurePosixPath(path).name.startswith("build.gradle"):
+                    continue
+                text = manifest_texts.get(path, "")
+                for kind, start, end in _gradle_inherited_project_blocks(text):
+                    if kind == "allprojects" or not same_module:
+                        add(path, text[start:end])
+    return effective
+
+
+def _active_manifest_text(
+    path: str,
+    text: str,
+    plugin_aliases: dict[str, str] | None = None,
+    library_aliases: dict[str, str] | None = None,
+) -> str:
     cleaned = _without_manifest_comments(text)
     if PurePosixPath(path).name == "pom.xml":
         active = MAVEN_DEPENDENCY_MANAGEMENT_RE.sub("", cleaned)
@@ -430,6 +751,11 @@ def _active_manifest_text(path: str, text: str) -> str:
         ):
             blocks.extend(match.group(0) for match in pattern.finditer(active))
         return "\n".join(blocks)
+    cleaned = _expand_gradle_catalog_aliases(
+        cleaned,
+        plugin_aliases or {},
+        library_aliases or {},
+    )
     active = _without_inactive_gradle_plugins(cleaned)
     plugins = "\n".join(
         match.group(0) for match in GRADLE_BOOT_PLUGIN_RE.finditer(active)
@@ -437,8 +763,18 @@ def _active_manifest_text(path: str, text: str) -> str:
     return f"{plugins}\n{_gradle_runtime_dependencies(active)}"
 
 
-def _is_spring_manifest(path: str, text: str) -> bool:
-    active = _active_manifest_text(path, text)
+def _is_spring_manifest(
+    path: str,
+    text: str,
+    plugin_aliases: dict[str, str] | None = None,
+    library_aliases: dict[str, str] | None = None,
+) -> bool:
+    active = _active_manifest_text(
+        path,
+        text,
+        plugin_aliases,
+        library_aliases,
+    )
     if PurePosixPath(path).name == "pom.xml":
         return bool(MAVEN_SPRING_RE.search(active))
     return bool(
@@ -506,13 +842,77 @@ def _module_roots(manifests: list[str], entrypoints: list[str]) -> tuple[str, ..
     return tuple(sorted(roots, key=lambda root: (len(PurePosixPath(root).parts), root)))
 
 
-def _module_owner(path: str, repository_roots: tuple[str, ...]) -> str:
+def _manifest_root(path: str) -> str:
+    parent = str(PurePosixPath(path).parent)
+    return "" if parent == "." else parent
+
+
+def _reachable_gradle_module_roots(
+    initial_roots: tuple[str, ...],
+    manifests: list[str],
+    manifest_texts: dict[str, str],
+    repository_roots: tuple[str, ...],
+) -> tuple[str, ...]:
+    manifests_by_root: dict[str, list[str]] = {}
+    for path in manifests:
+        manifests_by_root.setdefault(_manifest_root(path), []).append(path)
+    inherited_by_root: dict[str, tuple[set[str], set[str]]] = {}
+    for module_root, module_manifests in manifests_by_root.items():
+        allprojects: set[str] = set()
+        subprojects: set[str] = set()
+        for manifest in module_manifests:
+            if PurePosixPath(manifest).name.startswith("build.gradle"):
+                all_dependencies, sub_dependencies = (
+                    _gradle_inherited_project_dependency_roots(
+                        manifest_texts.get(manifest, ""), repository_roots
+                    )
+                )
+                allprojects.update(all_dependencies)
+                subprojects.update(sub_dependencies)
+        inherited_by_root[module_root] = allprojects, subprojects
+    reachable = set(initial_roots)
+    pending = list(initial_roots)
+    repository_root_set = set(repository_roots)
+    while pending:
+        module_root = pending.pop()
+        dependencies: set[str] = set()
+        for manifest in manifests_by_root.get(module_root, []):
+            if PurePosixPath(manifest).name.startswith("build.gradle"):
+                dependencies.update(
+                    _gradle_project_dependency_roots(
+                        _without_gradle_inherited_blocks(
+                            manifest_texts.get(manifest, "")
+                        ),
+                        repository_roots,
+                    )
+                )
+        for owner_root, (allprojects, subprojects) in inherited_by_root.items():
+            if owner_root == module_root:
+                dependencies.update(allprojects)
+            elif not owner_root or module_root.startswith(f"{owner_root}/"):
+                dependencies.update(allprojects)
+                dependencies.update(subprojects)
+        for dependency in sorted(dependencies):
+            if dependency not in repository_root_set or dependency in reachable:
+                continue
+            reachable.add(dependency)
+            pending.append(dependency)
+    return tuple(
+        sorted(reachable, key=lambda root: (len(PurePosixPath(root).parts), root))
+    )
+
+
+def module_owner(path: str, repository_roots: tuple[str, ...]) -> str:
     matches = [
         root
         for root in repository_roots
         if not root or path == root or path.startswith(f"{root}/")
     ]
-    return max(matches, key=lambda root: len(PurePosixPath(root).parts))
+    return (
+        max(matches, key=lambda root: len(PurePosixPath(root).parts))
+        if matches
+        else ""
+    )
 
 
 def _in_module_scope(
@@ -520,7 +920,7 @@ def _in_module_scope(
     module_roots: tuple[str, ...],
     repository_roots: tuple[str, ...],
 ) -> bool:
-    return _module_owner(path, repository_roots) in module_roots
+    return module_owner(path, repository_roots) in module_roots
 
 
 def _resource_scope(path: str, module_roots: tuple[str, ...]) -> str | None:
@@ -625,8 +1025,8 @@ def _source_capabilities(root, commit: str, paths: list[str]) -> set[str]:
     )
     capabilities = set()
     scoped_candidates = [path for path in candidates if path in production_paths]
-    for path, source in _git_texts(root, commit, scoped_candidates).items():
-        text = _source_code_only(source)
+    for path, source in git_show_many(root, commit, scoped_candidates).items():
+        text = source_code_only(source)
         for capability, capability_markers in SOURCE_CAPABILITY_MARKERS.items():
             if any(marker in text for marker in capability_markers):
                 capabilities.add(capability)
@@ -671,24 +1071,61 @@ def _is_profile_manifest_path(path: str) -> bool:
     )
 
 
-def detect_project_profile(root, commit: str) -> dict | None:
-    paths = _tree_paths(root, commit)
+def detect_project_profile_scope(
+    root,
+    commit: str,
+) -> tuple[dict | None, list[str], tuple[str, ...], list[str]]:
+    paths = committed_tree_paths(root, commit)
     manifests = [path for path in paths if _is_profile_manifest_path(path)]
+    # ponytail: only conventional committed libs.versions.toml catalogs are resolved;
+    # revisit when settings-defined custom catalogs must participate in Spring detection.
+    catalog_paths = [
+        path for path in paths if _catalog_root(path) is not None
+    ]
+    catalog_cache: dict[str, tuple[dict[str, str], dict[str, str]]] = {}
     spring_manifests = []
-    manifest_texts = []
+    manifest_texts: dict[str, str] = {}
+    manifest_aliases: dict[str, tuple[dict[str, str], dict[str, str]]] = {}
     for path in manifests:
         text = _git_text(root, commit, path)
-        if _is_spring_manifest(path, text):
+        manifest_texts[path] = text
+        catalog_path = (
+            _nearest_version_catalog(path, catalog_paths)
+            if PurePosixPath(path).name != "pom.xml"
+            else None
+        )
+        aliases = ({}, {})
+        if catalog_path is not None:
+            aliases = catalog_cache.setdefault(
+                catalog_path,
+                _parse_version_catalog(
+                    _git_text(root, commit, catalog_path)
+                ),
+            )
+        manifest_aliases[path] = aliases
+        direct_text = (
+            _without_gradle_inherited_blocks(text)
+            if PurePosixPath(path).name.startswith("build.gradle")
+            else text
+        )
+        if _is_spring_manifest(path, direct_text, *aliases):
             spring_manifests.append(path)
-            manifest_texts.append(_active_manifest_text(path, text))
 
     production_paths = [path for path in paths if _is_production_source_path(path)]
     entrypoints = _spring_entrypoints(root, commit, production_paths)
     if not spring_manifests and not entrypoints:
-        return None
+        return None, [], (), []
 
-    module_roots = _module_roots(spring_manifests, entrypoints)
     repository_roots = _repository_module_roots(paths, manifests)
+    module_roots = _reachable_gradle_module_roots(
+        _module_roots(spring_manifests, entrypoints),
+        manifests,
+        manifest_texts,
+        repository_roots,
+    )
+    scoped_manifests = [
+        path for path in manifests if _manifest_root(path) in module_roots
+    ]
     scoped_paths = [
         path
         for path in paths
@@ -698,7 +1135,14 @@ def detect_project_profile(root, commit: str) -> dict | None:
         root,
         commit,
         scoped_paths,
-        "\n".join(manifest_texts),
+        "\n".join(
+            _effective_manifest_texts(
+                module_roots,
+                manifests,
+                manifest_texts,
+                manifest_aliases,
+            )
+        ),
     )
     configuration_files = _spring_configuration_paths(
         scoped_paths, module_roots, test_scope=False
@@ -706,9 +1150,9 @@ def detect_project_profile(root, commit: str) -> dict | None:
     test_configuration_files = _spring_configuration_paths(
         scoped_paths, module_roots, test_scope=True
     )
-    # ponytail: v1 inventories configuration paths but never parses values or imports;
+    # ponytail: the profile inventories configuration paths but never parses values or imports;
     # revisit only when a key-only parser can prove secret values never leave the process.
-    return {
+    profile = {
         "profile_version": PROFILE_VERSION,
         "id": "spring",
         "framework": "spring-boot",
@@ -716,9 +1160,9 @@ def detect_project_profile(root, commit: str) -> dict | None:
         "module_roots": _bounded_paths([root or "." for root in module_roots]),
         "module_root_count": len(module_roots),
         "module_roots_truncated": len(module_roots) > MAX_REPORTED_PATHS,
-        "manifests": _bounded_paths(spring_manifests),
-        "manifest_count": len(spring_manifests),
-        "manifests_truncated": len(spring_manifests) > MAX_REPORTED_PATHS,
+        "manifests": _bounded_paths(scoped_manifests),
+        "manifest_count": len(scoped_manifests),
+        "manifests_truncated": len(scoped_manifests) > MAX_REPORTED_PATHS,
         "entrypoints": _bounded_paths(entrypoints),
         "entrypoint_count": len(entrypoints),
         "entrypoints_truncated": len(entrypoints) > MAX_REPORTED_PATHS,
@@ -731,3 +1175,9 @@ def detect_project_profile(root, commit: str) -> dict | None:
         "capabilities": capabilities,
         "inspection_targets": _inspection_targets(capabilities),
     }
+    return profile, scoped_paths, module_roots, entrypoints
+
+
+def detect_project_profile(root, commit: str) -> dict | None:
+    profile, _, _, _ = detect_project_profile_scope(root, commit)
+    return profile

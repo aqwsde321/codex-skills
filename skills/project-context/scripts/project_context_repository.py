@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import io
 import json
 import os
 import re
 import subprocess
+import tarfile
 from pathlib import Path
 
 from project_context_agents import (
@@ -30,6 +32,7 @@ DEFAULT_DOC = "docs/project-context.md"
 DEFAULT_DOC_DIR = "docs/project-context"
 DEFAULT_METADATA = "docs/project-context/.metadata.json"
 DEFAULT_TEMP_PLAN = "docs/project-context/_plan.md"
+GIT_ARCHIVE_CHUNK_SIZE = 256
 SNAPSHOT_EXCLUDED_PATHS = {DEFAULT_METADATA, DEFAULT_TEMP_PLAN}
 PLAN_SENTINEL = "# 프로젝트 컨텍스트 임시 계획"
 LEGACY_PLAN_SENTINELS = ("# Project Context Draft Plan",)
@@ -132,6 +135,36 @@ def git_show(root: Path, ref: str, path: str) -> str:
     if output.startswith("fatal:"):
         return ""
     return output
+
+
+def git_show_many(root: Path, ref: str, paths: list[str]) -> dict[str, str]:
+    texts: dict[str, str] = {}
+    for offset in range(0, len(paths), GIT_ARCHIVE_CHUNK_SIZE):
+        chunk = paths[offset : offset + GIT_ARCHIVE_CHUNK_SIZE]
+        result = subprocess.run(
+            ["git", "--no-pager", "archive", "--format=tar", ref, "--", *chunk],
+            cwd=root,
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env={**os.environ, "GIT_LITERAL_PATHSPECS": "1"},
+        )
+        if result.returncode != 0:
+            message = (
+                result.stderr.decode(errors="replace").strip()
+                or "unknown git error"
+            )
+            raise ValueError(f"git archive failed: {message}")
+        with tarfile.open(fileobj=io.BytesIO(result.stdout), mode="r:") as archive:
+            for member in archive.getmembers():
+                if not member.isfile():
+                    continue
+                source = archive.extractfile(member)
+                if source is not None:
+                    texts[member.name] = source.read().decode(
+                        "utf-8", errors="replace"
+                    )
+    return texts
 
 
 def git_head(root: Path) -> tuple[str | None, str | None]:
@@ -259,21 +292,29 @@ def context_lineage_conflict(
     if not full_head:
         return None
     document_ref = read_source_commit_from_doc(root, doc_rel)
-    document_source = (
-        canonical_commit_oid(root, document_ref) if document_ref else None
-    )
     metadata = read_json(root / metadata_rel) or {}
     metadata_ref = metadata.get("source_commit")
-    metadata_source = (
-        canonical_commit_oid(root, metadata_ref)
-        if isinstance(metadata_ref, str)
-        else None
-    )
-    for source_name, source in (
-        (doc_rel, document_source),
-        (f"{metadata_rel}#source_commit", metadata_source),
+    for source_name, source_ref in (
+        (doc_rel, document_ref),
+        (
+            f"{metadata_rel}#source_commit",
+            metadata_ref if isinstance(metadata_ref, str) else None,
+        ),
     ):
-        if source and not git_commit_is_ancestor(root, source, full_head):
+        if not source_ref or not source_ref.strip():
+            continue
+        source = canonical_commit_oid(root, source_ref)
+        if source is None:
+            return {
+                "source_commit": source_ref.strip(),
+                "current_head": full_head,
+                "source": source_name,
+                "message": (
+                    "cannot resolve existing project context source commit; "
+                    "reinitialize the managed context before updating"
+                ),
+            }
+        if not git_commit_is_ancestor(root, source, full_head):
             return {
                 "source_commit": source,
                 "current_head": full_head,
@@ -777,7 +818,14 @@ def local_context_drift_paths(
     doc_rel: str,
 ) -> list[str]:
     if not isinstance(persisted_metadata, dict) or not persisted_metadata:
-        return []
+        return git_untracked_paths(
+            root,
+            sorted(
+                doc
+                for doc in docs
+                if doc not in {doc_rel, DEFAULT_TEMP_PLAN}
+            ),
+        )
     recorded_docs: set[str] = set()
     for field in ("pages", "indexes"):
         value = persisted_metadata.get(field)

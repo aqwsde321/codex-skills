@@ -4,8 +4,13 @@ import hashlib
 import re
 from pathlib import PurePosixPath
 
-from project_context_coverage import committed_tree_paths, is_context_relevant_path
-from project_context_profile import detect_project_profile
+from project_context_coverage import is_context_relevant_path
+from project_context_profile import (
+    detect_project_profile_scope,
+    module_owner,
+    source_code_only,
+)
+from project_context_repository import git_show_many
 
 
 SAMPLE_PATHS = 3
@@ -28,6 +33,7 @@ LAYER_SEGMENTS = {
     "adapter",
     "api",
     "client",
+    "connector",
     "config",
     "configuration",
     "controller",
@@ -40,9 +46,13 @@ LAYER_SEGMENTS = {
     "enum",
     "exception",
     "filter",
+    "gateway",
     "handler",
     "history",
+    "impl",
+    "implementation",
     "infrastructure",
+    "internal",
     "mapper",
     "model",
     "persistence",
@@ -55,6 +65,7 @@ LAYER_SEGMENTS = {
     "util",
     "utils",
 }
+VERSION_SEGMENT_RE = re.compile(r"v[0-9]+(?:-[0-9]+)*")
 BOUNDARY_CATEGORIES = {
     "batch": "batch",
     "external": "integration",
@@ -108,6 +119,7 @@ ENTRYPOINT_SUFFIXES = (
     "Facade",
     "UseCase",
 )
+INTEGRATION_SUFFIXES = ("Connector", "Gateway", "Adapter", "Client")
 STRONG_LAYER_SEGMENTS = {
     "controller",
     "dao",
@@ -134,6 +146,31 @@ def _display_path(path: str) -> str:
         .replace("<", "%3C")
         .replace(">", "%3E")
     )
+
+
+JAVA_TYPE_RE = re.compile(
+    r"(?<![A-Za-z0-9_$])(?:@interface|class|interface|enum|record)\s+"
+    r"(?P<name>[A-Za-z_$][A-Za-z0-9_$]*)"
+)
+KOTLIN_TYPE_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:class|interface|object|typealias)\s+"
+    r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
+)
+
+
+def _top_level_type_declarations(text: str, suffix: str) -> tuple[str, ...]:
+    pattern = JAVA_TYPE_RE if suffix.casefold() == ".java" else KOTLIN_TYPE_RE
+    masked = source_code_only(text)
+    declarations = []
+    cursor = 0
+    depth = 0
+    for match in pattern.finditer(masked):
+        between = masked[cursor : match.start()]
+        depth += between.count("{") - between.count("}")
+        if depth == 0:
+            declarations.append((match.start(), match.group("name")))
+        cursor = match.start()
+    return tuple(name for _, name in sorted(declarations))
 
 
 def _source_coordinates(path: str) -> tuple[str, tuple[str, ...], str] | None:
@@ -184,6 +221,18 @@ def _entrypoint_key(stem: str, scope_prefixes: list[str]) -> str | None:
     return None
 
 
+def _integration_key(stem: str, scope_prefixes: list[str]) -> str | None:
+    for suffix in INTEGRATION_SUFFIXES:
+        if stem.endswith(suffix) and len(stem) > len(suffix):
+            key = _normalize_segment(stem[: -len(suffix)])
+            for prefix in scope_prefixes:
+                if key.startswith(prefix + "-"):
+                    key = key[len(prefix) + 1 :]
+                    break
+            return key or None
+    return None
+
+
 def _entity_key(stem: str, scope_prefixes: list[str]) -> str | None:
     key = _normalize_segment(stem)
     if key.endswith("-entity"):
@@ -196,29 +245,45 @@ def _entity_key(stem: str, scope_prefixes: list[str]) -> str | None:
 
 
 def _candidate_identity(
-    relative_package: tuple[str, ...], stem: str
+    relative_package: tuple[str, ...], stem: str, *, allow_type_fallback: bool = True
 ) -> tuple[str, str, str] | None:
     raw_normalized = [
         segment for part in relative_package if (segment := _normalize_segment(part))
     ]
-    normalized = list(raw_normalized)
-    scope_prefixes = []
-    while normalized and normalized[0] in SCOPE_SEGMENTS:
-        scope_prefixes.append(normalized.pop(0))
-    normalized = [
-        segment for segment in normalized if segment not in LAYER_SEGMENTS
+    scope_prefixes = [
+        segment for segment in raw_normalized if segment in SCOPE_SEGMENTS
     ]
     category = "business"
-    if normalized and normalized[0] in BOUNDARY_CATEGORIES:
-        category = BOUNDARY_CATEGORIES[normalized.pop(0)]
-    origin = "package" if normalized else "type"
-    key = normalized[0] if normalized else ""
+    key = ""
+    for segment in raw_normalized:
+        if segment in SCOPE_SEGMENTS or segment in LAYER_SEGMENTS:
+            continue
+        if VERSION_SEGMENT_RE.fullmatch(segment):
+            continue
+        if segment in BOUNDARY_CATEGORIES:
+            category = BOUNDARY_CATEGORIES[segment]
+            continue
+        key = segment
+        break
+
+    origin = "package" if key else "type"
+    integration_key = (
+        _integration_key(stem, scope_prefixes) if allow_type_fallback else None
+    )
+    if integration_key:
+        category = "integration"
     if not key:
-        key = _entrypoint_key(stem, scope_prefixes) or (
+        key = integration_key or (
+            _entrypoint_key(stem, scope_prefixes) if allow_type_fallback else None
+        ) or (
             _entity_key(stem, scope_prefixes)
-            if set(raw_normalized) & {"domain", "entity"}
+            if allow_type_fallback
+            and set(raw_normalized) & {"domain", "entity"}
             else ""
         )
+    if not key and category != "business":
+        key = category
+        origin = "boundary"
     if not key:
         return None
     if (
@@ -236,89 +301,133 @@ def _has_domain_signal(relative_package: tuple[str, ...], stem: str) -> bool:
     normalized = [
         segment for part in relative_package if (segment := _normalize_segment(part))
     ]
-    if normalized and normalized[0] not in (
-        SCOPE_SEGMENTS | LAYER_SEGMENTS | set(BOUNDARY_CATEGORIES)
-    ):
+    category = "business"
+    for segment in normalized:
+        if segment in SCOPE_SEGMENTS or segment in LAYER_SEGMENTS:
+            continue
+        if VERSION_SEGMENT_RE.fullmatch(segment):
+            continue
+        if segment in BOUNDARY_CATEGORIES:
+            category = BOUNDARY_CATEGORIES[segment]
+            continue
         return True
-    if normalized and normalized[0] in BOUNDARY_CATEGORIES:
+    if category != "business":
         return True
     if set(normalized) & STRONG_LAYER_SEGMENTS:
         return True
-    return _entrypoint_key(stem, []) is not None
+    return (
+        _entrypoint_key(stem, []) is not None
+        or _integration_key(stem, []) is not None
+    )
 
 
 def build_spring_domain_candidates(
-    paths: list[str], entrypoints: list[str]
+    paths: list[str],
+    entrypoints: list[str],
+    *,
+    declared_types: dict[str, tuple[str, ...]] | None = None,
+    module_roots: tuple[str, ...] | None = None,
 ) -> list[dict]:
+    scoped_module_roots = tuple(sorted(set(module_roots or ("",))))
     records = []
     for path in sorted(set(paths)):
         if not is_context_relevant_path(path):
             continue
         coordinates = _source_coordinates(path)
         if coordinates is not None:
-            records.append((path, *coordinates))
+            source_root, package, stem = coordinates
+            type_names = (
+                tuple(sorted(set(declared_types.get(path, ()))))
+                if declared_types is not None
+                else (stem,)
+            )
+            records.append(
+                (
+                    path,
+                    module_owner(path, scoped_module_roots),
+                    source_root,
+                    package,
+                    stem,
+                    type_names,
+                )
+            )
 
-    entrypoint_packages: dict[str, list[tuple[str, ...]]] = {}
+    entrypoint_packages: dict[tuple[str, str], list[tuple[str, ...]]] = {}
     for path in entrypoints:
         coordinates = _source_coordinates(path)
         if coordinates is None:
             continue
         source_root, package, _ = coordinates
-        entrypoint_packages.setdefault(source_root, []).append(package)
+        module_root = module_owner(path, scoped_module_roots)
+        entrypoint_packages.setdefault((module_root, source_root), []).append(package)
 
-    packages_by_root: dict[str, list[tuple[str, ...]]] = {}
-    for _, source_root, package, _ in records:
-        packages_by_root.setdefault(source_root, []).append(package)
+    packages_by_root: dict[tuple[str, str], list[tuple[str, ...]]] = {}
+    for _, module_root, source_root, package, _, _ in records:
+        packages_by_root.setdefault((module_root, source_root), []).append(package)
     base_packages = {}
-    for source_root, packages in packages_by_root.items():
-        entrypoint_base = entrypoint_packages.get(source_root)
-        base_packages[source_root] = _common_prefix(
+    for root_key, packages in packages_by_root.items():
+        entrypoint_base = entrypoint_packages.get(root_key)
+        base_packages[root_key] = _common_prefix(
             entrypoint_base or packages,
             leave_one=not bool(entrypoint_base),
         )
 
     identified = []
     unidentified = []
-    for path, source_root, package, stem in records:
-        base = base_packages[source_root]
+    for path, module_root, source_root, package, stem, type_names in records:
+        base = base_packages[(module_root, source_root)]
         relative = package[len(base) :] if package[: len(base)] == base else package
-        identity = _candidate_identity(relative, stem)
-        if identity is None:
-            unidentified.append((path, source_root, relative, stem))
-            continue
-        identified.append(
-            (
-                path,
-                source_root,
-                identity,
-                _has_domain_signal(relative, stem),
-            )
+        names = (
+            tuple((type_name, True) for type_name in type_names)
+            if type_names
+            else ((stem, declared_types is None),)
         )
+        for type_name, allow_type_fallback in names:
+            identity = _candidate_identity(
+                relative,
+                type_name,
+                allow_type_fallback=allow_type_fallback,
+            )
+            if identity is None:
+                if allow_type_fallback:
+                    unidentified.append(
+                        (path, module_root, source_root, relative, type_name)
+                    )
+                continue
+            identified.append(
+                (
+                    path,
+                    module_root,
+                    source_root,
+                    identity,
+                    _has_domain_signal(relative, type_name),
+                )
+            )
 
     raw_identities = {
-        (category, key)
-        for _, _, (category, key, _), _ in identified
+        (module_root, category, key)
+        for _, module_root, _, (category, key, _), _ in identified
     }
     package_identities = {
-        (category, key)
-        for _, _, (category, key, origin), _ in identified
+        (module_root, category, key)
+        for _, module_root, _, (category, key, origin), _ in identified
         if origin == "package"
     }
 
-    def canonical_identity(category: str, key: str, origin: str) -> tuple[str, str]:
-        if category == "batch":
-            return "batch", "batch"
-        if category == "security":
-            return "security", "security"
+    def canonical_identity(
+        module_root: str, category: str, key: str, origin: str
+    ) -> tuple[str, str, str]:
         if origin == "type":
             parents = sorted(
                 (
-                    (root_category, root_key)
-                    for root_category, root_key in raw_identities
-                    if root_key != key
+                    (root_module, root_category, root_key)
+                    for root_module, root_category, root_key in raw_identities
+                    if root_module == module_root
+                    and (root_category, root_key) != (category, key)
                     and len(root_key) >= 3
                     and (
-                        key.startswith(root_key + "-")
+                        key == root_key
+                        or key.startswith(root_key + "-")
                         or key.endswith("-" + root_key)
                     )
                     and (
@@ -328,71 +437,61 @@ def build_spring_domain_candidates(
                 ),
                 key=lambda item: (
                     item in package_identities,
-                    key.startswith(item[1] + "-"),
-                    -len(item[1]),
-                    item[0],
+                    key == item[2],
+                    len(item[2]),
+                    key.startswith(item[2] + "-"),
                     item[1],
+                    item[2],
                 ),
             )
             if parents:
-                category, key = parents[-1]
-        return category, key
+                _, category, key = parents[-1]
+        return module_root, category, key
 
     normalized_identified = [
         (
             path,
+            module_root,
             source_root,
-            canonical_identity(category, key, origin),
+            canonical_identity(module_root, category, key, origin),
             signal,
         )
-        for path, source_root, (category, key, origin), signal in identified
+        for path, module_root, source_root, (category, key, origin), signal in identified
     ]
 
     normalized_identities = {
-        identity for _, _, identity, _ in normalized_identified
+        identity for _, _, _, identity, _ in normalized_identified
     }
-    for path, source_root, relative, stem in unidentified:
+    for path, module_root, source_root, relative, stem in unidentified:
         raw_relative = [
             segment
             for part in relative
             if (segment := _normalize_segment(part))
         ]
-        scope_prefixes = []
-        while raw_relative and raw_relative[0] in SCOPE_SEGMENTS:
-            scope_prefixes.append(raw_relative.pop(0))
+        scope_prefixes = [
+            segment for segment in raw_relative if segment in SCOPE_SEGMENTS
+        ]
         stem_key = _entity_key(stem, scope_prefixes)
         matches = sorted(
             (
                 identity
                 for identity in normalized_identities
-                if stem_key == identity[1]
-                or stem_key.startswith(identity[1] + "-")
-                or stem_key.endswith("-" + identity[1])
+                if identity[0] == module_root
+                and (
+                    stem_key == identity[2]
+                    or stem_key.startswith(identity[2] + "-")
+                    or stem_key.endswith("-" + identity[2])
+                )
             ),
-            key=lambda item: (len(item[1]), item[0], item[1]),
+            key=lambda item: (len(item[2]), item[1], item[2]),
         )
         if matches:
             normalized_identified.append(
-                (path, source_root, matches[-1], False)
+                (path, module_root, source_root, matches[-1], False)
             )
 
-    integration_keys = {
-        key
-        for _, _, (category, key), _ in normalized_identified
-        if category == "integration"
-    }
-    security_keys = {
-        key
-        for _, _, (category, key), _ in normalized_identified
-        if category == "security"
-    }
-    grouped: dict[tuple[str, str], dict[str, object]] = {}
-    for path, source_root, identity, signal in normalized_identified:
-        category, key = identity
-        if category == "business" and key in integration_keys:
-            identity = ("integration", key)
-        elif category == "business" and key in security_keys:
-            identity = ("security", key)
+    grouped: dict[tuple[str, str, str], dict[str, object]] = {}
+    for path, module_root, source_root, identity, signal in normalized_identified:
         candidate = grouped.setdefault(
             identity, {"members": set(), "source_roots": set(), "signal": False}
         )
@@ -400,22 +499,34 @@ def build_spring_domain_candidates(
         candidate["source_roots"].add(source_root)
         candidate["signal"] = bool(candidate["signal"] or signal)
 
-    # ponytail: path-only grouping cannot split multiple workflows hidden inside one
-    # package; revisit when a package-complete run still omits a verified domain.
+    # ponytail: package and top-level type heuristics cannot split multiple workflows
+    # hidden behind one type; revisit when a complete candidate still spans verified domains.
+    active_groups = [
+        (identity, grouped_candidate)
+        for identity, grouped_candidate in sorted(grouped.items())
+        if grouped_candidate["signal"]
+    ]
+
     candidates = []
-    for (category, key), grouped_candidate in sorted(grouped.items()):
-        if not grouped_candidate["signal"]:
-            continue
+    for (module_root, category, key), grouped_candidate in active_groups:
         members = tuple(sorted(grouped_candidate["members"]))
         fingerprint = hashlib.sha256(
             "\0".join(members).encode("utf-8", errors="surrogateescape")
         ).hexdigest()
+        candidate_id = f"spring-domain:{category}:{key}"
+        if module_root:
+            readable_module = _normalize_segment(module_root.replace("/", "-")) or "root"
+            module_hash = hashlib.sha256(
+                module_root.encode("utf-8", errors="surrogateescape")
+            ).hexdigest()[:6]
+            candidate_id += f"@{readable_module}-{module_hash}"
         candidates.append(
             {
-                "id": f"spring-domain:{category}:{key}",
+                "id": candidate_id,
                 "fingerprint": fingerprint,
                 "category": category,
                 "key": key,
+                "module_root": module_root or ".",
                 "file_count": len(members),
                 "source_roots": tuple(sorted(grouped_candidate["source_roots"])),
                 "sample_paths": list(members[:SAMPLE_PATHS]),
@@ -428,12 +539,29 @@ def build_spring_domain_candidates(
 def spring_domain_candidates_at_commit(
     root, commit: str, profile: dict | None = None
 ) -> list[dict]:
-    project_profile = profile if profile is not None else detect_project_profile(root, commit)
+    (
+        detected_profile,
+        scoped_paths,
+        module_roots,
+        entrypoints,
+    ) = detect_project_profile_scope(root, commit)
+    project_profile = profile if profile is not None else detected_profile
     if not project_profile or project_profile.get("id") != "spring":
         return []
+    source_paths = [
+        path
+        for path in sorted(scoped_paths)
+        if is_context_relevant_path(path) and _source_coordinates(path) is not None
+    ]
+    declared_types = {
+        path: _top_level_type_declarations(text, PurePosixPath(path).suffix)
+        for path, text in git_show_many(root, commit, source_paths).items()
+    }
     return build_spring_domain_candidates(
-        committed_tree_paths(root, commit),
-        list(project_profile.get("entrypoints", [])),
+        scoped_paths,
+        entrypoints,
+        declared_types=declared_types,
+        module_roots=module_roots,
     )
 
 
@@ -444,6 +572,7 @@ def public_domain_candidates(candidates: list[dict]) -> list[dict]:
             "fingerprint": candidate["fingerprint"],
             "category": candidate["category"],
             "key": candidate["key"],
+            "module_root": candidate["module_root"],
             "file_count": candidate["file_count"],
             "source_roots": [
                 _display_path(path) for path in candidate["source_roots"]
