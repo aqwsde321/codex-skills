@@ -22,6 +22,7 @@ def load_script(name):
 
 
 project_context_agents = load_script("project_context_agents")
+project_context_coverage = load_script("project_context_coverage")
 project_context_index = load_script("project_context_index")
 project_context_update = load_script("project_context_update")
 validate_project_context = load_script("validate_project_context")
@@ -296,6 +297,31 @@ read_when: 실행 흐름 변경 또는 동작 검증
         project_context_agents.ensure_file(self.root / "AGENTS.md", create_if_missing=True)
         return context
 
+    def coverage_resolutions(self, commit=None, *, ignore_previous=False):
+        docs = project_context_update.discover_docs(
+            self.root, project_context_update.DEFAULT_DOC
+        )
+        pages = project_context_update.wiki_inventory(
+            docs, project_context_update.DEFAULT_DOC
+        )["pages"]
+        candidates = project_context_coverage.coverage_candidates_at_commit(
+            self.root, commit or self.git("rev-parse", "HEAD")
+        )
+        metadata_path = self.root / project_context_update.DEFAULT_METADATA
+        previous_metadata = (
+            json.loads(metadata_path.read_text(encoding="utf-8"))
+            if metadata_path.is_file() and not ignore_previous
+            else None
+        )
+        return (
+            project_context_update.coverage_resolutions_for_plan(
+                self.root,
+                candidates,
+                list(pages),
+                previous_metadata,
+            )
+        )
+
     def record(self, run_mode="init"):
         return project_context_update.record_metadata(
             self.root,
@@ -304,6 +330,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
             run_mode,
             False,
             None,
+            coverage_resolutions=self.coverage_resolutions(),
         )
 
     def record_and_commit_context(self, message):
@@ -319,6 +346,56 @@ read_when: 실행 흐름 변경 또는 동작 검증
             )
             for path in sorted(docs.rglob("*"))
         }
+
+    def review_local_context_plan(self, plan_path):
+        markdown = plan_path.read_text(encoding="utf-8")
+        entries = project_context_update.parse_local_context_resolutions(markdown)
+        reviewed = [
+            {
+                "path": entry["path"],
+                "resolution": "reviewed",
+                "reason": "this managed local context edit is intentional",
+            }
+            for entry in entries
+        ]
+        start = markdown.index(project_context_update.LOCAL_CONTEXT_START_MARKER)
+        end = (
+            markdown.index(project_context_update.LOCAL_CONTEXT_END_MARKER)
+            + len(project_context_update.LOCAL_CONTEXT_END_MARKER)
+        )
+        block = "\n".join(
+            [
+                project_context_update.LOCAL_CONTEXT_START_MARKER,
+                "```json",
+                *project_context_update.safe_json_dumps(reviewed).splitlines(),
+                "```",
+                project_context_update.LOCAL_CONTEXT_END_MARKER,
+            ]
+        )
+        plan_path.write_text(
+            markdown[:start] + block + markdown[end:],
+            encoding="utf-8",
+        )
+
+    def ignore_coverage_in_plan(self, plan_path, candidate_id):
+        markdown = plan_path.read_text(encoding="utf-8")
+        entries = project_context_update.parse_coverage_resolutions(markdown)
+        for entry in entries:
+            if entry["id"] == candidate_id:
+                entry["resolution"] = "ignored"
+                entry["reason"] = "operational helper is outside durable context scope"
+        start = markdown.index(project_context_update.COVERAGE_START_MARKER)
+        end = (
+            markdown.index(project_context_update.COVERAGE_END_MARKER)
+            + len(project_context_update.COVERAGE_END_MARKER)
+        )
+        block = "\n".join(
+            project_context_update.render_coverage_resolution_block(entries)
+        )
+        plan_path.write_text(
+            markdown[:start] + block + markdown[end:],
+            encoding="utf-8",
+        )
 
     def prepare_committed_stale_architecture_index(self):
         context = self.write_multi_context()
@@ -381,7 +458,10 @@ read_when: 실행 흐름 변경 또는 동작 검증
                 "indexes",
                 "doc_sources",
                 "doc_hashes",
+                "index_hashes",
                 "unmapped_resolutions",
+                "coverage_version",
+                "coverage_resolutions",
                 "content_hash",
             },
         )
@@ -389,6 +469,12 @@ read_when: 실행 흐름 변경 또는 동작 검증
             metadata["doc_hashes"],
             project_context_update.page_content_hashes(
                 self.root, metadata["pages"]
+            ),
+        )
+        self.assertEqual(
+            metadata["index_hashes"],
+            project_context_update.page_content_hashes(
+                self.root, metadata["indexes"]
             ),
         )
         self.assertEqual(metadata["unmapped_resolutions"], [])
@@ -445,6 +531,535 @@ read_when: 실행 흐름 변경 또는 동작 검증
             validate_project_context.SCHEMA_VERSION,
             contract.SCHEMA_VERSION,
         )
+        self.assertEqual(
+            project_context_update.COVERAGE_VERSION,
+            contract.COVERAGE_VERSION,
+        )
+        self.assertEqual(
+            validate_project_context.COVERAGE_VERSION,
+            contract.COVERAGE_VERSION,
+        )
+
+    def test_coverage_partition_is_order_independent_and_non_overlapping(self):
+        paths = [
+            "README.md",
+            "src/orders/api.py",
+            "src/orders/service.py",
+            "src/customers/service.py",
+            "tests/test_orders.py",
+            "scripts/start.sh",
+            "docs/project-context.md",
+        ]
+
+        first = project_context_coverage.build_coverage_candidates(paths)
+        second = project_context_coverage.build_coverage_candidates(
+            list(reversed(paths))
+        )
+        members = [
+            path
+            for candidate in first
+            for path in candidate["member_paths"]
+        ]
+
+        self.assertEqual(first, second)
+        self.assertEqual(len(members), len(set(members)))
+        self.assertEqual(
+            set(members),
+            set(paths) - {project_context_update.DEFAULT_DOC},
+        )
+        self.assertLessEqual(
+            len(first), project_context_coverage.MAX_COVERAGE_CANDIDATES
+        )
+
+    def test_coverage_partition_preserves_wide_domain_boundaries(self):
+        paths = [f"src/domain{index:02d}/service.py" for index in range(25)]
+
+        candidates = project_context_coverage.build_coverage_candidates(paths)
+
+        self.assertEqual(len(candidates), 25)
+        self.assertEqual(
+            {candidate["root"] for candidate in candidates},
+            {f"src/domain{index:02d}" for index in range(25)},
+        )
+
+    def test_coverage_cap_coalesces_without_collapsing_the_repository(self):
+        paths = [
+            f"src/domain{domain:02d}/package{package}/file{index:02d}.py"
+            for domain in range(22)
+            for package in range(3)
+            for index in range(41)
+        ]
+
+        candidates = project_context_coverage.build_coverage_candidates(paths)
+        members = [
+            path
+            for candidate in candidates
+            for path in candidate["member_paths"]
+        ]
+
+        self.assertGreater(len(candidates), 1)
+        self.assertLessEqual(
+            len(candidates), project_context_coverage.MAX_COVERAGE_CANDIDATES
+        )
+        self.assertEqual(set(members), set(paths))
+        self.assertEqual(len(members), len(set(members)))
+        for candidate in candidates:
+            if not candidate["scope"].startswith("group-"):
+                continue
+            domains = {
+                "/".join(Path(path).parts[:2])
+                for path in candidate["member_paths"]
+            }
+            self.assertEqual(len(domains), 1)
+
+    def test_coverage_members_expands_one_bounded_candidate(self):
+        for package in range(70):
+            source = self.root / "packages" / f"pkg{package:03d}" / "main.py"
+            source.parent.mkdir(parents=True)
+            source.write_text(f"VALUE = {package}\n", encoding="utf-8")
+        self.git("add", "packages")
+        self.git("commit", "-m", "add wide package tree")
+        source_commit = self.git("rev-parse", "HEAD")
+        candidates = project_context_coverage.coverage_candidates_at_commit(
+            self.root, source_commit
+        )
+        candidate = next(
+            item
+            for item in candidates
+            if item["scope"].startswith("group-")
+        )
+
+        completed = self.run_script(
+            "project_context_update.py",
+            "coverage-members",
+            self.root,
+            "--source-commit",
+            source_commit,
+            "--candidate-id",
+            candidate["id"],
+            "--json",
+        )
+        details = json.loads(completed.stdout)
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(details["id"], candidate["id"])
+        self.assertEqual(details["fingerprint"], candidate["fingerprint"])
+        self.assertEqual(details["member_paths"], list(candidate["member_paths"]))
+
+    def test_coverage_inventory_excludes_secrets_and_nested_artifacts(self):
+        paths = [
+            ".npmrc",
+            ".npmrc.local",
+            ".npmrc.bak",
+            ".netrc",
+            ".netrc.old",
+            ".pypirc",
+            ".pypirc.backup",
+            ".authinfo.backup",
+            ".docker/config.json",
+            "build/tasks/release.py",
+            "config/server.key",
+            "config/credentials.yml",
+            "config/prod-secrets.yml",
+            "config/service-account.json",
+            "config/oauth-token.json",
+            "config/gcp-service-account.json",
+            "config/service-account-key.json",
+            "config/api-key.json",
+            "config/api_key.txt",
+            "config/apikey.properties",
+            "config/privateKey.json",
+            "config/privateKey.js",
+            "config/private-key.json",
+            "config/ssh-private-key.txt",
+            "config/clientSecret.ts",
+            "accessKey.txt",
+            "api-key.xml",
+            "clientSecret.json",
+            "credentials/prod.json",
+            "credentials/private-key.js",
+            "credentials/token.ts",
+            "credentials.xml",
+            "frontend/node_modules/pkg/index.js",
+            "packages/web/dist/bundle.js",
+            "private/.secrets/token",
+            "private/access-token.txt",
+            "private/api-keys/prod.json",
+            "private/id_rsa.bak",
+            "private-key.asc",
+            "private-key.ppk",
+            "private.key.bak",
+            "private/prod-secrets/config.json",
+            "private/prod-secrets/token.ts",
+            "private/token",
+            "private/token.txt",
+            "token.dat",
+            "app/insurance/coverage/PolicyService.ts",
+            "backend/insurance/coverage/PolicyService.ts",
+            "docs/coverage/insurance.md",
+            "docs/credentials.md",
+            "lib/io/out/writer.rb",
+            "modules/domain/target/TargetSelector.ts",
+            "packages/insurance/coverage/Policy.ts",
+            "services/insurance/coverage/PolicyService.ts",
+            "services/coverage/main.go",
+            "backend/target/main.go",
+            "modules/out/writer.ts",
+            "packages/coverage/index.ts",
+            "client/coverage/Policy.ts",
+            "secret.env",
+            "serviceAccount.json",
+            "secrets/credentials.py",
+            "signingKey.toml",
+            "src/domain/target/TargetSelector.java",
+            "src/domain/secrets/SecretService.java",
+            "src/insurance/coverage/PolicyService.java",
+            "src/io/out/Writer.java",
+            "src/main.py",
+            "src/security/credentials/CredentialService.java",
+            "src/security/credentials.proto",
+            "src/security/JwtTokenService.java",
+            "src/security/secrets.tf",
+            "src/security/token.sql",
+            "src/token.txt",
+            "scripts/access-token.txt",
+            "services/private-key.txt",
+            "docs/credentials.rst",
+            "docs/security/credentials.txt",
+            "docs/security/secrets.adoc",
+            "coverage/__init__.py",
+            "coverage/Coverage.java",
+            "coverage/control.py",
+            "coverage/index.ts",
+            "coverage/report.go",
+            "coverage/lcov-report/prettify.js",
+            "src/routes/secrets.svelte",
+            "src/components/Credentials.astro",
+            "src/security/credentials.hcl",
+            "src/security/secrets.hs",
+        ]
+
+        candidates = project_context_coverage.build_coverage_candidates(paths)
+        members = {
+            path
+            for candidate in candidates
+            for path in candidate["member_paths"]
+        }
+
+        self.assertEqual(
+            members,
+            {
+                "build/tasks/release.py",
+                "app/insurance/coverage/PolicyService.ts",
+                "backend/insurance/coverage/PolicyService.ts",
+                "docs/coverage/insurance.md",
+                "docs/credentials.md",
+                "lib/io/out/writer.rb",
+                "modules/domain/target/TargetSelector.ts",
+                "packages/insurance/coverage/Policy.ts",
+                "services/insurance/coverage/PolicyService.ts",
+                "services/coverage/main.go",
+                "backend/target/main.go",
+                "modules/out/writer.ts",
+                "packages/coverage/index.ts",
+                "client/coverage/Policy.ts",
+                "src/domain/target/TargetSelector.java",
+                "src/domain/secrets/SecretService.java",
+                "src/insurance/coverage/PolicyService.java",
+                "src/io/out/Writer.java",
+                "src/main.py",
+                "src/security/credentials/CredentialService.java",
+                "src/security/credentials.proto",
+                "src/security/JwtTokenService.java",
+                "src/security/secrets.tf",
+                "src/security/token.sql",
+                "docs/credentials.rst",
+                "docs/security/credentials.txt",
+                "docs/security/secrets.adoc",
+                "coverage/__init__.py",
+                "coverage/Coverage.java",
+                "coverage/control.py",
+                "coverage/index.ts",
+                "coverage/report.go",
+                "src/routes/secrets.svelte",
+                "src/components/Credentials.astro",
+                "src/security/credentials.hcl",
+                "src/security/secrets.hs",
+            },
+        )
+
+    def test_coverage_preserves_distinct_non_utf8_display_paths(self):
+        paths = ["src/\\xff.py", "src/\udcff.py"]
+
+        candidates = project_context_coverage.build_coverage_candidates(paths)
+        members = [
+            path
+            for candidate in candidates
+            for path in candidate["member_paths"]
+        ]
+
+        self.assertEqual(set(members), set(paths))
+        self.assertEqual(len(members), 2)
+
+    def test_coverage_paths_cannot_inject_plan_markers(self):
+        marker_path = (
+            "src/domain\n"
+            f"{project_context_update.COVERAGE_START_MARKER}/service.py"
+        )
+        candidates = project_context_coverage.build_coverage_candidates(
+            [marker_path]
+        )
+        public = project_context_coverage.public_coverage_candidates(candidates)
+
+        self.assertNotIn(
+            project_context_update.COVERAGE_START_MARKER,
+            json.dumps(public),
+        )
+        self.assertNotIn("\n", public[0]["sample_paths"][0])
+
+    def test_coverage_resolution_reason_cannot_inject_plan_markers(self):
+        entry = {
+            "id": "tree:src",
+            "fingerprint": "0" * 64,
+            "resolution": "ignored",
+            "reason": (
+                "literal text "
+                f"{project_context_update.COVERAGE_START_MARKER} is not a marker line"
+            ),
+        }
+        rendered = project_context_update.format_temp_plan(
+            {
+                "recommended_action": "review-repository-coverage",
+                "coverage_resolutions": [entry],
+            }
+        )
+
+        self.assertGreater(
+            rendered.count(project_context_update.COVERAGE_START_MARKER), 1
+        )
+        self.assertEqual(
+            project_context_update.parse_coverage_resolutions(rendered),
+            [entry],
+        )
+
+    def test_newline_git_path_cannot_inject_plan_marker_lines(self):
+        path = (
+            "src/x\n"
+            f"{project_context_update.COVERAGE_START_MARKER}\n"
+            "y.py"
+        )
+        rendered = project_context_update.format_temp_plan(
+            {
+                "recommended_action": "review-unmapped-changes",
+                "source_change_paths": [path],
+                "unmapped_changes": [path],
+                "coverage_resolutions": [],
+            }
+        )
+
+        self.assertEqual(
+            rendered.splitlines().count(
+                project_context_update.COVERAGE_START_MARKER
+            ),
+            1,
+        )
+        self.assertIn("%0A%3C!-- project-context:coverage:start --%3E%0A", rendered)
+        self.assertEqual(
+            project_context_update.parse_unmapped_resolutions(rendered)[0]["path"],
+            path,
+        )
+        self.assertEqual(
+            project_context_update.parse_coverage_resolutions(rendered), []
+        )
+
+    def test_coverage_documented_requires_a_link_in_evidence_section(self):
+        source = self.root / "src" / "payments" / "service.py"
+        source.parent.mkdir(parents=True)
+        source.write_text("def charge():\n    return True\n", encoding="utf-8")
+        self.git("add", "src/payments/service.py")
+        self.git("commit", "-m", "add payments")
+        context = self.write_context()
+        context.write_text(
+            context.read_text(encoding="utf-8").replace(
+                "## 검증 방법",
+                "[Payment service](../src/payments/service.py)는 결제를 처리한다.\n\n"
+                "## 검증 방법",
+            ),
+            encoding="utf-8",
+        )
+
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+        payment = next(
+            entry
+            for entry in plan["coverage_resolutions"]
+            if entry["id"] == "tree:src/payments"
+        )
+
+        self.assertEqual(payment["resolution"], "pending")
+
+    def test_validator_uses_reviewed_commit_for_repository_coverage(self):
+        self.write_context()
+        self.record()
+        documented_commit = self.git("rev-parse", "HEAD")
+        script = self.root / "scripts" / "deploy.sh"
+        script.parent.mkdir()
+        script.write_text("#!/bin/sh\n", encoding="utf-8")
+        self.git("add", "scripts/deploy.sh")
+        self.git("commit", "-m", "add deployment script")
+
+        code, messages, warnings = validate_project_context.validate(
+            self.root, validate_project_context.DEFAULT_DOC
+        )
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        self.assertEqual(code, 0, (messages, warnings))
+        self.assertEqual(
+            json.loads(
+                (self.root / project_context_update.DEFAULT_METADATA).read_text(
+                    encoding="utf-8"
+                )
+            )["reviewed_commit"],
+            documented_commit,
+        )
+        self.assertTrue(plan["coverage_review_required"])
+        self.assertIn("review-repository-coverage", plan["required_actions"])
+        self.assertIn(
+            "tree:scripts",
+            [candidate["id"] for candidate in plan["coverage_candidates"]],
+        )
+
+    def test_coverage_membership_change_requires_review_even_when_id_is_stable(self):
+        self.write_context()
+        self.record()
+        (self.root / "extra.py").write_text("value = 1\n", encoding="utf-8")
+        self.git("add", "extra.py")
+        self.git("commit", "-m", "add root source")
+
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        self.assertTrue(plan["coverage_review_required"])
+        self.assertIn("review-repository-coverage", plan["required_actions"])
+        with self.assertRaisesRegex(
+            ValueError, "membership changed and requires review"
+        ):
+            project_context_update.record_metadata(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+                "update",
+                True,
+                project_context_update.docs_content_hash(
+                    self.root,
+                    project_context_update.discover_docs(
+                        self.root, project_context_update.DEFAULT_DOC
+                    ),
+                ),
+            )
+
+    def test_v21_metadata_requires_coverage_backfill_without_schema_migration(self):
+        self.write_context()
+        self.record()
+        metadata_path = self.root / project_context_update.DEFAULT_METADATA
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        metadata["generator_version"] = "21"
+        metadata.pop("coverage_version")
+        metadata.pop("coverage_resolutions")
+        metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        self.assertFalse(plan["migration_required"])
+        self.assertTrue(plan["coverage_review_required"])
+        self.assertEqual(plan["recommended_action"], "review-repository-coverage")
+
+    def test_record_rejects_uncovered_repository_candidate(self):
+        self.write_context()
+        script = self.root / "scripts" / "deploy.sh"
+        script.parent.mkdir()
+        script.write_text("#!/bin/sh\n", encoding="utf-8")
+        self.git("add", "scripts/deploy.sh")
+        self.git("commit", "-m", "add deployment script")
+
+        with self.assertRaisesRegex(
+            ValueError, "coverage candidate must be documented"
+        ):
+            self.record()
+
+        self.assertFalse(
+            (self.root / project_context_update.DEFAULT_METADATA).exists()
+        )
+
+    def test_record_reuses_valid_empty_coverage_for_zero_candidate_repo(self):
+        self.git("rm", "README.md", "app.py")
+        (self.root / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        self.git("add", "logo.png")
+        self.git("commit", "-m", "keep only binary project input")
+        context = self.write_context()
+        context.write_text(
+            context.read_text(encoding="utf-8").replace(
+                "- [README](../README.md)\n- [Entrypoint](../app.py)",
+                "- [Logo](../logo.png)",
+            ),
+            encoding="utf-8",
+        )
+        initial = self.record()
+        before_hash = initial["content_hash"]
+
+        result = project_context_update.record_metadata(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+            "update",
+            True,
+            before_hash,
+        )
+        code, messages, warnings = validate_project_context.validate(
+            self.root, validate_project_context.DEFAULT_DOC
+        )
+
+        self.assertEqual(initial["coverage_resolutions"], [])
+        self.assertTrue(result["skipped"])
+        self.assertEqual(code, 0, (messages, warnings))
+
+    def test_validator_rejects_missing_coverage_metadata(self):
+        self.write_context()
+        self.record()
+        metadata_path = self.root / project_context_update.DEFAULT_METADATA
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        metadata.pop("coverage_version")
+        metadata.pop("coverage_resolutions")
+        metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+        code, messages, _ = validate_project_context.validate(
+            self.root, validate_project_context.DEFAULT_DOC
+        )
+
+        self.assertEqual(code, 1)
+        self.assertTrue(
+            any("coverage_version must be" in message for message in messages)
+        )
+        self.assertTrue(
+            any(
+                "coverage_resolutions must be a list" in message
+                for message in messages
+            )
+        )
 
     def test_validator_rejects_stale_page_hashes(self):
         self.write_context()
@@ -460,6 +1075,27 @@ read_when: 실행 흐름 변경 또는 동작 검증
 
         self.assertEqual(code, 1)
         self.assertTrue(any("doc_hashes do not match" in message for message in messages))
+
+    def test_validator_rejects_stale_area_index_hashes(self):
+        self.write_multi_context()
+        project_context_update.sync_context_index(
+            self.root, project_context_update.DEFAULT_DOC
+        )
+        self.record()
+        metadata_path = self.root / project_context_update.DEFAULT_METADATA
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        index = metadata["indexes"][0]
+        metadata["index_hashes"][index] = "0" * 64
+        metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+        code, messages, _ = validate_project_context.validate(
+            self.root, validate_project_context.DEFAULT_DOC
+        )
+
+        self.assertEqual(code, 1)
+        self.assertTrue(
+            any("index_hashes do not match" in message for message in messages)
+        )
 
     def test_validator_reports_broken_internal_link_as_error(self):
         context = self.write_context()
@@ -526,6 +1162,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
             "update",
             False,
             None,
+            coverage_resolutions=self.coverage_resolutions(source_commit),
             reviewed_commit_override=source_commit,
         )
 
@@ -675,6 +1312,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
             "update",
             True,
             before_hash,
+            coverage_resolutions=self.coverage_resolutions(),
         )
         persisted = json.loads(
             (self.root / project_context_update.DEFAULT_METADATA).read_text(
@@ -780,6 +1418,13 @@ read_when: 실행 흐름 변경 또는 동작 검증
             "update",
             True,
             fresh_hash,
+            local_context_resolutions=[
+                {
+                    "path": project_context_update.DEFAULT_DOC,
+                    "resolution": "reviewed",
+                    "reason": "the local context edit is intentional",
+                }
+            ],
         )
         persisted = json.loads(metadata_path.read_text(encoding="utf-8"))
         code, messages, warnings = validate_project_context.validate(
@@ -837,6 +1482,15 @@ read_when: 실행 흐름 변경 또는 동작 검증
 
     def test_metadata_less_finalize_uses_head_while_source_is_dirty(self):
         self.write_context()
+        project_context_update.write_temp_plan(
+            self.root,
+            project_context_update.DEFAULT_TEMP_PLAN,
+            project_context_update.build_plan(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+            ),
+        )
         metadata_path = self.root / project_context_update.DEFAULT_METADATA
         (self.root / "app.py").write_text("print('dirty')\n", encoding="utf-8")
         fresh_hash = project_context_update.docs_content_hash(
@@ -905,6 +1559,15 @@ read_when: 실행 흐름 변경 또는 동작 검증
         self.git("add", ".gitignore")
         self.git("commit", "-m", "ignore docs")
         self.write_context()
+        project_context_update.write_temp_plan(
+            self.root,
+            project_context_update.DEFAULT_TEMP_PLAN,
+            project_context_update.build_plan(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+            ),
+        )
         metadata_path = self.root / project_context_update.DEFAULT_METADATA
         (self.root / "app.py").write_text("print('dirty')\n", encoding="utf-8")
         fresh_hash = project_context_update.docs_content_hash(
@@ -936,12 +1599,333 @@ read_when: 실행 흐름 변경 또는 동작 검증
             "/docs/project-context.md\n/docs/project-context/\n",
         )
 
+    def test_finalize_does_not_auto_adopt_unrecorded_local_only_context_page(self):
+        self.write_context()
+        self.record()
+        metadata_path = self.root / project_context_update.DEFAULT_METADATA
+        original_metadata = metadata_path.read_bytes()
+        gitignore = self.root / ".gitignore"
+        gitignore.write_text("/docs/project-context/\n", encoding="utf-8")
+        self.git("add", ".gitignore")
+        self.git("commit", "-m", "ignore local context pages")
+        foreign_page = self.root / "docs/project-context/foreign/overview.md"
+        foreign_page.parent.mkdir(parents=True)
+        foreign_page.write_text(
+            """---
+type: domain
+title: Foreign branch policy
+description: 다른 브랜치에서 남은 정책
+read_when: 브랜치 정책을 변경할 때
+---
+
+# Foreign branch policy
+
+이 문서는 다른 브랜치에서 남은 로컬 전용 문서를 재현한다.
+
+## 근거
+
+- [Entrypoint](../../../app.py)
+""",
+            encoding="utf-8",
+        )
+
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        self.assertEqual(
+            plan["local_only_context_drift"],
+            ["docs/project-context/foreign/overview.md"],
+        )
+        self.assertIn("review-local-only-context-drift", plan["required_actions"])
+        plan_path = project_context_update.write_temp_plan(
+            self.root, project_context_update.DEFAULT_TEMP_PLAN, plan
+        )
+
+        with self.assertRaisesRegex(
+            ValueError, "local-only context page must be reviewed or removed"
+        ):
+            project_context_update.finalize_context(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+                "update",
+                True,
+                project_context_update.docs_content_hash(
+                    self.root,
+                    project_context_update.discover_docs(
+                        self.root, project_context_update.DEFAULT_DOC
+                    ),
+                ),
+                source_commit=self.git("rev-parse", "HEAD"),
+            )
+
+        self.assertEqual(metadata_path.read_bytes(), original_metadata)
+        self.assertTrue(plan_path.exists())
+
+    def test_plan_flags_nonignored_untracked_context_page(self):
+        self.write_context()
+        self.record()
+        page = self.root / "docs/project-context/architecture/foreign.md"
+        page.parent.mkdir(parents=True)
+        page.write_text(
+            """---
+type: domain
+title: Untracked policy
+description: metadata 밖의 미추적 정책
+read_when: 정책 문서를 변경할 때
+---
+
+# Untracked policy
+
+metadata에 기록되지 않은 문서다.
+
+## 근거
+
+- [Entrypoint](../../../app.py)
+""",
+            encoding="utf-8",
+        )
+
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        self.assertEqual(
+            plan["local_only_context_drift"],
+            ["docs/project-context/architecture/foreign.md"],
+        )
+
+    def test_plan_flags_changed_same_path_ignored_context_page(self):
+        gitignore = self.root / ".gitignore"
+        gitignore.write_text("/docs/project-context.md\n/docs/project-context/\n", encoding="utf-8")
+        self.git("add", ".gitignore")
+        self.git("commit", "-m", "ignore local context")
+        self.write_multi_context()
+        project_context_update.sync_context_index(
+            self.root, project_context_update.DEFAULT_DOC
+        )
+        self.record()
+        page_rel = "docs/project-context/architecture/overview.md"
+        page = self.root / page_rel
+        page.write_text(
+            page.read_text(encoding="utf-8").replace(
+                "모듈 구조와 진입점 상세", "이전 브랜치의 모듈 경계"
+            ),
+            encoding="utf-8",
+        )
+        original_metadata = (
+            self.root / project_context_update.DEFAULT_METADATA
+        ).read_bytes()
+
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        self.assertIn(page_rel, plan["changed_context_pages"])
+        self.assertIn(page_rel, plan["local_only_context_drift"])
+        with self.assertRaisesRegex(
+            ValueError, "local-only context page must be reviewed or removed"
+        ):
+            project_context_update.record_metadata(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+                "update",
+                False,
+                None,
+                coverage_resolutions=self.coverage_resolutions(),
+            )
+        self.assertEqual(
+            (self.root / project_context_update.DEFAULT_METADATA).read_bytes(),
+            original_metadata,
+        )
+
+    def test_plan_flags_changed_same_path_ignored_area_index(self):
+        gitignore = self.root / ".gitignore"
+        gitignore.write_text(
+            "/docs/project-context.md\n/docs/project-context/\n",
+            encoding="utf-8",
+        )
+        self.git("add", ".gitignore")
+        self.git("commit", "-m", "ignore local context")
+        self.write_multi_context()
+        project_context_update.sync_context_index(
+            self.root, project_context_update.DEFAULT_DOC
+        )
+        self.record()
+        index_rel = "docs/project-context/architecture/index.md"
+        index = self.root / index_rel
+        index.write_text(
+            index.read_text(encoding="utf-8")
+            + "\n이전 브랜치의 정책을 계속 적용한다.\n",
+            encoding="utf-8",
+        )
+        original_metadata = (
+            self.root / project_context_update.DEFAULT_METADATA
+        ).read_bytes()
+
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        self.assertIn(index_rel, plan["changed_context_indexes"])
+        self.assertIn(index_rel, plan["local_only_context_drift"])
+        with self.assertRaisesRegex(
+            ValueError, "local-only context page must be reviewed or removed"
+        ):
+            project_context_update.record_metadata(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+                "update",
+                False,
+                None,
+                coverage_resolutions=self.coverage_resolutions(),
+            )
+        self.assertEqual(
+            (self.root / project_context_update.DEFAULT_METADATA).read_bytes(),
+            original_metadata,
+        )
+
+    def test_missing_page_hash_requires_local_context_review(self):
+        gitignore = self.root / ".gitignore"
+        gitignore.write_text(
+            "/docs/project-context.md\n/docs/project-context/\n",
+            encoding="utf-8",
+        )
+        self.git("add", ".gitignore")
+        self.git("commit", "-m", "ignore local context")
+        self.write_multi_context()
+        project_context_update.sync_context_index(
+            self.root, project_context_update.DEFAULT_DOC
+        )
+        self.record()
+        page_rel = "docs/project-context/architecture/overview.md"
+        metadata_path = self.root / project_context_update.DEFAULT_METADATA
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        metadata["doc_hashes"].pop(page_rel)
+        metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+        page = self.root / page_rel
+        page.write_text(
+            page.read_text(encoding="utf-8")
+            + "\n이전 브랜치의 정책을 계속 적용한다.\n",
+            encoding="utf-8",
+        )
+
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        self.assertIn(page_rel, plan["local_only_context_drift"])
+        with self.assertRaisesRegex(
+            ValueError, "local-only context page must be reviewed or removed"
+        ):
+            project_context_update.record_metadata(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+                "update",
+                False,
+                None,
+                coverage_resolutions=self.coverage_resolutions(),
+            )
+
+    def test_finalize_creates_new_area_index_after_concept_review(self):
+        gitignore = self.root / ".gitignore"
+        gitignore.write_text(
+            "/docs/project-context.md\n/docs/project-context/\n",
+            encoding="utf-8",
+        )
+        self.git("add", ".gitignore")
+        self.git("commit", "-m", "ignore local context")
+        self.write_multi_context()
+        project_context_update.sync_context_index(
+            self.root, project_context_update.DEFAULT_DOC
+        )
+        initial_metadata = self.record()
+        concept_rel = "docs/project-context/domains/orders.md"
+        concept = self.root / concept_rel
+        concept.parent.mkdir()
+        concept.write_text(
+            """---
+type: domain
+title: Orders
+description: 주문 처리 경계와 검증 지점
+read_when: 주문 처리 동작을 변경할 때
+---
+
+# Orders
+
+주문 처리의 책임과 변경 검토 지점을 설명한다.
+
+## 근거
+
+- [Entrypoint](../../../app.py)
+""",
+            encoding="utf-8",
+        )
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+        plan_path = project_context_update.write_temp_plan(
+            self.root, project_context_update.DEFAULT_TEMP_PLAN, plan
+        )
+        self.review_local_context_plan(plan_path)
+
+        result = project_context_update.finalize_context(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+            "update",
+            True,
+            initial_metadata["content_hash"],
+            source_commit=self.git("rev-parse", "HEAD"),
+        )
+        index_rel = "docs/project-context/domains/index.md"
+        metadata = json.loads(
+            (self.root / project_context_update.DEFAULT_METADATA).read_text(
+                encoding="utf-8"
+            )
+        )
+        code, messages, warnings = validate_project_context.validate(
+            self.root, validate_project_context.DEFAULT_DOC
+        )
+
+        self.assertTrue(result["finalized"])
+        self.assertIn(index_rel, result["sync"]["created_indexes"])
+        self.assertTrue((self.root / index_rel).is_file())
+        self.assertIn(index_rel, metadata["index_hashes"])
+        self.assertFalse(plan_path.exists())
+        self.assertEqual(code, 0, (messages, warnings))
+
     def test_finalize_allows_local_only_ignored_agent_entrypoint(self):
         gitignore = self.root / ".gitignore"
         gitignore.write_text("/AGENTS.md\n", encoding="utf-8")
         self.git("add", ".gitignore")
         self.git("commit", "-m", "ignore agent entrypoint")
         self.write_context()
+        project_context_update.write_temp_plan(
+            self.root,
+            project_context_update.DEFAULT_TEMP_PLAN,
+            project_context_update.build_plan(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+            ),
+        )
         metadata_path = self.root / project_context_update.DEFAULT_METADATA
         fresh_hash = project_context_update.docs_content_hash(
             self.root,
@@ -1092,6 +2076,9 @@ read_when: 실행 흐름 변경 또는 동작 검증
             "update",
             True,
             before_hash,
+            coverage_resolutions=self.coverage_resolutions(
+                ignore_previous=True
+            ),
         )
         persisted = json.loads(metadata_path.read_text(encoding="utf-8"))
         code, messages, warnings = validate_project_context.validate(
@@ -1168,11 +2155,98 @@ read_when: 실행 흐름 변경 또는 동작 검증
             "update",
             True,
             before_hash,
+            coverage_resolutions=self.coverage_resolutions(
+                ignore_previous=True
+            ),
         )
         persisted = json.loads(metadata_path.read_text(encoding="utf-8"))
 
         self.assertTrue(result["review_only"])
         self.assertEqual(persisted["reviewed_commit"], self.git("rev-parse", "HEAD"))
+
+    def test_plan_requires_reinitialization_when_context_source_is_foreign_history(self):
+        original_branch = self.git("branch", "--show-current")
+        self.git("checkout", "-b", "context-from-other-history")
+        (self.root / "app.py").write_text("print('other branch')\n", encoding="utf-8")
+        self.git("add", "app.py")
+        self.git("commit", "-m", "other branch context source")
+        self.write_context()
+        self.record()
+        metadata_path = self.root / project_context_update.DEFAULT_METADATA
+        original_metadata = metadata_path.read_bytes()
+
+        self.git("checkout", original_branch)
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        self.assertTrue(plan["context_lineage_conflict"])
+        self.assertEqual(plan["previous_commit"], None)
+        self.assertEqual(plan["recommended_action"], "reinitialize-diverged-context")
+
+        with self.assertRaisesRegex(ValueError, "belongs to another Git history"):
+            project_context_update.finalize_context(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+                "update",
+                True,
+                project_context_update.docs_content_hash(
+                    self.root,
+                    project_context_update.discover_docs(
+                        self.root, project_context_update.DEFAULT_DOC
+                    ),
+                ),
+                source_commit=self.git("rev-parse", "HEAD"),
+            )
+
+        self.assertEqual(metadata_path.read_bytes(), original_metadata)
+
+    def test_foreign_metadata_is_not_hidden_by_a_current_document_source(self):
+        original_branch = self.git("branch", "--show-current")
+        self.git("checkout", "-b", "foreign-metadata")
+        (self.root / "app.py").write_text("print('foreign')\n", encoding="utf-8")
+        self.git("add", "app.py")
+        self.git("commit", "-m", "foreign metadata source")
+        context = self.write_context()
+        self.record()
+        metadata_path = self.root / project_context_update.DEFAULT_METADATA
+        original_metadata = metadata_path.read_bytes()
+
+        self.git("checkout", original_branch)
+        current_head = self.git("rev-parse", "HEAD")
+        context.write_text(
+            project_context_update.set_frontmatter_field(
+                context.read_text(encoding="utf-8"),
+                "source_commit",
+                current_head,
+            ),
+            encoding="utf-8",
+        )
+
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        self.assertEqual(
+            plan["context_lineage_conflict"]["source"],
+            "docs/project-context/.metadata.json#source_commit",
+        )
+        with self.assertRaisesRegex(ValueError, "belongs to another Git history"):
+            project_context_update.record_metadata(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+                "update",
+                False,
+                None,
+                coverage_resolutions=self.coverage_resolutions(),
+            )
+        self.assertEqual(metadata_path.read_bytes(), original_metadata)
 
     def test_planner_falls_back_to_document_when_metadata_commits_are_invalid(self):
         self.write_context()
@@ -1567,6 +2641,175 @@ read_when: 실행 흐름 변경 또는 동작 검증
         self.assertIn(project_context_update.UNMAPPED_START_MARKER, plan)
         self.assertEqual(project_context_update.parse_unmapped_resolutions(plan), [])
 
+    def test_init_plan_has_bounded_deterministic_repository_coverage(self):
+        for path in (
+            "src/customers/service.py",
+            "src/orders/service.py",
+            "src/payments/service.py",
+            "tests/test_orders.py",
+            "scripts/start.sh",
+        ):
+            target = self.root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f"# {path}\n", encoding="utf-8")
+        self.git("add", "src", "tests", "scripts")
+        self.git("commit", "-m", "add repository areas")
+
+        first = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+        second = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+        candidate_ids = [candidate["id"] for candidate in first["coverage_candidates"]]
+
+        self.assertEqual(first["coverage_candidates"], second["coverage_candidates"])
+        self.assertEqual(candidate_ids, sorted(candidate_ids))
+        self.assertLessEqual(len(candidate_ids), 64)
+        self.assertTrue(first["coverage_review_required"])
+        self.assertIn("review-repository-coverage", first["required_actions"])
+        self.assertIn("tree:src/customers", candidate_ids)
+        self.assertIn("tree:src/orders", candidate_ids)
+        self.assertIn("tree:src/payments", candidate_ids)
+        self.assertIn("tree:tests", candidate_ids)
+        self.assertIn("tree:scripts", candidate_ids)
+
+        rendered = project_context_update.format_temp_plan(first)
+        self.assertEqual(rendered.count(project_context_update.COVERAGE_START_MARKER), 1)
+        self.assertEqual(rendered.count(project_context_update.COVERAGE_END_MARKER), 1)
+        resolutions = project_context_update.parse_coverage_resolutions(rendered)
+        self.assertEqual(
+            [entry["id"] for entry in resolutions],
+            candidate_ids,
+        )
+        self.assertTrue(all(entry["resolution"] == "pending" for entry in resolutions))
+
+    def test_finalize_rejects_unresolved_init_coverage_and_preserves_plan(self):
+        source = self.root / "src" / "payments" / "service.py"
+        source.parent.mkdir(parents=True)
+        source.write_text("def charge():\n    return True\n", encoding="utf-8")
+        self.git("add", "src/payments/service.py")
+        self.git("commit", "-m", "add payments")
+        source_commit = self.git("rev-parse", "HEAD")
+        before_hash = project_context_update.docs_content_hash(
+            self.root,
+            project_context_update.discover_docs(
+                self.root, project_context_update.DEFAULT_DOC
+            ),
+        )
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+        plan_path = project_context_update.write_temp_plan(
+            self.root, project_context_update.DEFAULT_TEMP_PLAN, plan
+        )
+        self.write_context()
+
+        with self.assertRaisesRegex(ValueError, "coverage candidate must be documented"):
+            project_context_update.finalize_context(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+                "init",
+                True,
+                before_hash,
+                source_commit=source_commit,
+            )
+
+        self.assertTrue(plan_path.exists())
+        self.assertFalse(
+            (self.root / project_context_update.DEFAULT_METADATA).exists()
+        )
+
+    def test_finalize_requires_plan_for_initial_repository_coverage(self):
+        before_hash = project_context_update.docs_content_hash(
+            self.root,
+            project_context_update.discover_docs(
+                self.root, project_context_update.DEFAULT_DOC
+            ),
+        )
+        self.write_context()
+
+        with self.assertRaisesRegex(
+            ValueError, "coverage review requires the temporary plan"
+        ):
+            project_context_update.finalize_context(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+                "init",
+                True,
+                before_hash,
+                source_commit=self.git("rev-parse", "HEAD"),
+            )
+
+        self.assertFalse(
+            (self.root / project_context_update.DEFAULT_METADATA).exists()
+        )
+
+    def test_finalize_records_source_grounded_repository_coverage(self):
+        source = self.root / "src" / "payments" / "service.py"
+        source.parent.mkdir(parents=True)
+        source.write_text("def charge():\n    return True\n", encoding="utf-8")
+        self.git("add", "src/payments/service.py")
+        self.git("commit", "-m", "add payments")
+        source_commit = self.git("rev-parse", "HEAD")
+        before_hash = project_context_update.docs_content_hash(
+            self.root,
+            project_context_update.discover_docs(
+                self.root, project_context_update.DEFAULT_DOC
+            ),
+        )
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+        project_context_update.write_temp_plan(
+            self.root, project_context_update.DEFAULT_TEMP_PLAN, plan
+        )
+        context = self.write_context()
+        context.write_text(
+            context.read_text(encoding="utf-8").replace(
+                "- [Entrypoint](../app.py)",
+                "- [Entrypoint](../app.py)\n- [Payment service](../src/payments/service.py)",
+            ),
+            encoding="utf-8",
+        )
+
+        result = project_context_update.finalize_context(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+            "init",
+            True,
+            before_hash,
+            source_commit=source_commit,
+        )
+        metadata = json.loads(
+            (self.root / project_context_update.DEFAULT_METADATA).read_text(
+                encoding="utf-8"
+            )
+        )
+
+        self.assertTrue(result["finalized"])
+        self.assertEqual(
+            metadata["coverage_version"], project_context_update.COVERAGE_VERSION
+        )
+        self.assertTrue(metadata["coverage_resolutions"])
+        self.assertTrue(
+            all(
+                entry["resolution"] == "documented"
+                for entry in metadata["coverage_resolutions"]
+            )
+        )
+
     def test_primary_change_decision_heading_satisfies_guidance_check(self):
         context = self.write_context()
         context.write_text(
@@ -1629,6 +2872,12 @@ read_when: 실행 흐름 변경 또는 동작 검증
                 self.root, project_context_update.DEFAULT_DOC
             ),
         )
+        context.write_text(
+            context.read_text(encoding="utf-8").replace(
+                "[Entrypoint](../app.py)", "[Entrypoint](../missing.py)"
+            ),
+            encoding="utf-8",
+        )
         plan = project_context_update.build_plan(
             self.root,
             project_context_update.DEFAULT_DOC,
@@ -1637,12 +2886,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
         plan_path = project_context_update.write_temp_plan(
             self.root, project_context_update.DEFAULT_TEMP_PLAN, plan
         )
-        context.write_text(
-            context.read_text(encoding="utf-8").replace(
-                "[Entrypoint](../app.py)", "[Entrypoint](../missing.py)"
-            ),
-            encoding="utf-8",
-        )
+        self.review_local_context_plan(plan_path)
 
         with self.assertRaisesRegex(ValueError, "candidate metadata validation failed"):
             project_context_update.finalize_context(
@@ -2379,6 +3623,187 @@ read_when: 실행 흐름 변경 또는 동작 검증
             (self.root / "docs/project-context/architecture/overview.md").is_file()
         )
         self.assertEqual((self.root / "app.py").read_text(encoding="utf-8"), "print('dirty')\n")
+
+    def test_wiki_migration_requires_review_for_existing_local_drift(self):
+        gitignore = self.root / ".gitignore"
+        gitignore.write_text("docs/\n", encoding="utf-8")
+        self.git("add", ".gitignore")
+        self.git("commit", "-m", "ignore local docs")
+        self.write_legacy_multi_context()
+        docs = project_context_update.discover_docs(
+            self.root, project_context_update.DEFAULT_DOC
+        )
+        inventory = project_context_update.wiki_inventory(
+            docs,
+            project_context_update.DEFAULT_DOC,
+            require_indexes=False,
+        )
+        pages = [
+            project_context_update.DEFAULT_DOC,
+            *inventory["concepts"],
+            *inventory["flat_pages"],
+        ]
+        source_commit = self.git("rev-parse", "HEAD")
+        candidates = project_context_coverage.coverage_candidates_at_commit(
+            self.root, source_commit
+        )
+        coverage = project_context_update.coverage_resolutions_for_plan(
+            self.root, candidates, pages, None
+        )
+        metadata = {
+            "generator": project_context_update.GENERATOR,
+            "generator_version": "21",
+            "schema_version": 1,
+            "updated_at": "2026-07-20T00:00:00.000Z",
+            "run_mode": "update",
+            "source_commit": source_commit,
+            "source_commit_short": source_commit[:7],
+            "reviewed_commit": source_commit,
+            "primary_doc": project_context_update.DEFAULT_DOC,
+            "pages": pages,
+            "indexes": [],
+            "doc_sources": project_context_update.collect_doc_sources(
+                self.root, pages
+            ),
+            "doc_hashes": project_context_update.page_content_hashes(
+                self.root, pages
+            ),
+            "index_hashes": {},
+            "unmapped_resolutions": [],
+            "coverage_version": project_context_update.COVERAGE_VERSION,
+            "coverage_resolutions": coverage,
+            "content_hash": project_context_update.docs_content_hash(
+                self.root, docs
+            ),
+        }
+        metadata_path = self.root / project_context_update.DEFAULT_METADATA
+        metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+        legacy_rel = "docs/project-context/architecture.md"
+        legacy = self.root / legacy_rel
+        legacy.write_text(
+            legacy.read_text(encoding="utf-8")
+            + "\n이전 브랜치 정책을 의도적으로 보존한다.\n",
+            encoding="utf-8",
+        )
+
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        self.assertIn(legacy_rel, plan["local_only_context_drift"])
+        with self.assertRaisesRegex(
+            ValueError, "local-only context page must be reviewed or removed"
+        ):
+            project_context_update.apply_wiki_migration(
+                self.root, project_context_update.DEFAULT_DOC, "update"
+            )
+
+        plan_path = project_context_update.write_temp_plan(
+            self.root, project_context_update.DEFAULT_TEMP_PLAN, plan
+        )
+        self.review_local_context_plan(plan_path)
+        result = project_context_update.apply_wiki_migration(
+            self.root, project_context_update.DEFAULT_DOC, "update"
+        )
+        migrated = self.root / "docs/project-context/architecture/overview.md"
+        code, messages, warnings = validate_project_context.validate(
+            self.root, validate_project_context.DEFAULT_DOC
+        )
+
+        self.assertTrue(result["plan_deleted"])
+        self.assertFalse(plan_path.exists())
+        self.assertIn(
+            "이전 브랜치 정책을 의도적으로 보존한다.",
+            migrated.read_text(encoding="utf-8"),
+        )
+        self.assertEqual(code, 0, (messages, warnings))
+
+    def test_wiki_migration_defers_uncovered_candidate_to_coverage_plan(self):
+        script = self.root / "scripts" / "deploy.sh"
+        script.parent.mkdir()
+        script.write_text("#!/bin/sh\n", encoding="utf-8")
+        self.git("add", "scripts/deploy.sh")
+        self.git("commit", "-m", "add deployment script")
+        self.write_legacy_multi_context()
+
+        result = project_context_update.apply_wiki_migration(
+            self.root, project_context_update.DEFAULT_DOC, "update"
+        )
+        metadata_path = self.root / project_context_update.DEFAULT_METADATA
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+
+        self.assertTrue(result["applied"])
+        self.assertTrue(result["coverage_pending"])
+        scripts_coverage = next(
+            entry
+            for entry in metadata["coverage_resolutions"]
+            if entry["id"] == "tree:scripts"
+        )
+        self.assertEqual(scripts_coverage["resolution"], "pending")
+        self.assertRegex(scripts_coverage["fingerprint"], r"^[0-9a-f]{64}$")
+
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+        plan_path = project_context_update.write_temp_plan(
+            self.root, project_context_update.DEFAULT_TEMP_PLAN, plan
+        )
+        self.ignore_coverage_in_plan(plan_path, "tree:scripts")
+        before_hash = project_context_update.docs_content_hash(
+            self.root,
+            project_context_update.discover_docs(
+                self.root, project_context_update.DEFAULT_DOC
+            ),
+        )
+
+        project_context_update.finalize_context(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+            "update",
+            True,
+            before_hash,
+            source_commit=self.git("rev-parse", "HEAD"),
+        )
+        code, messages, warnings = validate_project_context.validate(
+            self.root, validate_project_context.DEFAULT_DOC
+        )
+
+        self.assertEqual(code, 0, (messages, warnings))
+
+    def test_migrate_cli_reports_pending_coverage_next_action(self):
+        script = self.root / "scripts" / "deploy.sh"
+        script.parent.mkdir()
+        script.write_text("#!/bin/sh\n", encoding="utf-8")
+        self.git("add", "scripts/deploy.sh")
+        self.git("commit", "-m", "add deployment script")
+        self.write_legacy_multi_context()
+
+        completed = self.run_script(
+            "project_context_update.py",
+            "migrate",
+            self.root,
+            "--apply",
+            "--mode",
+            "update",
+        )
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("coverage review pending", completed.stdout)
+        self.assertIn("write-plan", completed.stdout)
+        self.assertIn("finalize", completed.stdout)
+        code, messages, warnings = validate_project_context.validate(
+            self.root, validate_project_context.DEFAULT_DOC
+        )
+
+        self.assertEqual(code, 1, (messages, warnings))
+        self.assertTrue(
+            any("invalid coverage resolution entry" in message for message in messages)
+        )
 
     def test_wiki_migration_allows_ignored_local_only_docs(self):
         gitignore = self.root / ".gitignore"
@@ -3561,6 +4986,13 @@ read_when: 실행 흐름 변경 또는 동작 검증
             "update",
             True,
             before_hash,
+            local_context_resolutions=[
+                {
+                    "path": project_context_update.DEFAULT_DOC,
+                    "resolution": "reviewed",
+                    "reason": "repair invalid derived metadata after reviewing the local page",
+                }
+            ],
         )
         persisted = json.loads(metadata_path.read_text(encoding="utf-8"))
         code, messages, warnings = validate_project_context.validate(
@@ -3595,6 +5027,12 @@ read_when: 실행 흐름 변경 또는 동작 검증
             persisted["doc_hashes"],
             project_context_update.page_content_hashes(
                 self.root, persisted["pages"]
+            ),
+        )
+        self.assertEqual(
+            persisted["index_hashes"],
+            project_context_update.page_content_hashes(
+                self.root, persisted["indexes"]
             ),
         )
         self.assertEqual(persisted["unmapped_resolutions"], [])
@@ -3684,6 +5122,15 @@ read_when: 실행 흐름 변경 또는 동작 검증
 
     def test_finalize_cli_reports_home_concepts_and_indexes_separately(self):
         self.write_multi_context()
+        project_context_update.write_temp_plan(
+            self.root,
+            project_context_update.DEFAULT_TEMP_PLAN,
+            project_context_update.build_plan(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+            ),
+        )
         before_hash = project_context_update.docs_content_hash(
             self.root,
             project_context_update.discover_docs(

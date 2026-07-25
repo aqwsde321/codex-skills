@@ -24,6 +24,10 @@ python3 -B <skill-dir>/scripts/project_context_update.py plan .
 
 plan의 `source_change_paths`와 영향 page는 committed 변경만 포함한다. 미커밋·untracked source는 계획에 반영하지 않고 `반영하지 않은 워크트리 소스`에 보고한다. dirty source는 중단 사유가 아니며 helper가 수정하지 않는다. 실행 중 `HEAD`가 바뀌면 새 기준점으로 snapshot과 plan부터 다시 시작한다.
 
+`coverage_candidates`는 고정한 `HEAD` 전체 tree에서 만들고 기존 coverage는 metadata의 `reviewed_commit` tree에서 다시 계산한다. candidate ID가 같아도 membership fingerprint가 달라지면 재검토한다. 후보 수가 제한을 넘으면 가장 깊은 공통 directory 안의 sibling부터 병합해 무관한 상위 영역 혼합을 늦춘다. `source_change_paths`는 두 기준점 사이 diff이고 coverage는 전체 저장소 검토 목록이므로 서로 대체하지 않는다.
+
+기존 홈의 `source_commit`이 현재 `HEAD` ancestry 밖이면 plan은 `reinitialize-diverged-context`를 요구한다. 다른 branch 또는 worktree의 문서를 자동 삭제하거나 현재 history와 병합하지 않는다.
+
 managed project-context 문서나 `AGENTS.md`·`CLAUDE.md`가 Git ignore 대상이어도 중단하지 않는다. 이미 Git에 추적된 파일은 shared로 유지하고, ignore 대상인 미추적 파일만 로컬 전용으로 생성·갱신한다. `.gitignore`를 수정하지 않는다. 다른 clone이나 CI에 전달되지 않는 미추적 파일은 validator warning으로 완료 보고에 남긴다.
 
 ## 2. 계획 해석
@@ -35,6 +39,9 @@ managed project-context 문서나 `AGENTS.md`·`CLAUDE.md`가 Git ignore 대상�
 - `review-generated-doc-changes`: 현재 context 변경 의도 확인
 - `review-document-structure`: mode, depth, 홈 크기, 빈 area 수정
 - `review-recent-history`: 유효한 이전 기준점이 없어 최근 history 확인
+- `reinitialize-diverged-context`: 다른 Git history의 기존 context를 보존한 채 명시적으로 재초기화
+- `review-repository-coverage`: 전체 tree coverage candidate를 documented, backlog, ignored 중 하나로 해소
+- `review-local-only-context-drift`: metadata 밖 ignored/untracked context page를 보존 대상으로 검토하거나 제거
 - `no-op`: 문서 본문 변경 없음
 
 `recommended_action`은 주 경로다. `required_actions`는 모두 수행한다. `related_review_candidates`는 incoming/outgoing semantic 1-hop page다. 읽고 실제 영향이 있을 때만 수정한다.
@@ -52,6 +59,10 @@ python3 -B <skill-dir>/scripts/project_context_update.py migrate . --apply --mod
 
 migration은 현재 worktree의 legacy project-context 문서를 입력으로 삼아 구조만 바꾸고 기존 `reviewed_commit`을 보존한다. 미커밋 source는 그대로 둔다. 이후 snapshot과 plan을 다시 실행해 아직 검토하지 않은 committed source 변경을 처리한다.
 
+migration 전 plan에 `review-local-only-context-drift`가 있으면 먼저 `write-plan`을 실행하고, 각 기존 page·index를 `reviewed`와 reason으로 확인하거나 실제로 제거한 뒤 apply한다. migration은 이 plan의 명시적 검토를 새 경로로 옮기고 plan을 삭제한다. 기존 hash와 다른 로컬 문서를 migration 자체가 자동 승인하지 않는다. drift가 없으면 plan 없이 apply할 수 있다.
+
+migration 결과의 `coverage_pending`이 true면 구조 이동은 성공했지만 완료 상태가 아니다. helper가 기록한 pending candidate를 새 plan에서 documented, backlog, ignored로 해소하고 finalize한 뒤 validator를 실행한다.
+
 ## 4. 임시 계획과 조사
 
 문서 변경이 필요하면 실행한다.
@@ -67,6 +78,21 @@ python3 -B <skill-dir>/scripts/project_context_update.py write-plan .
 - `ignored`: 문서 범위 밖인 이유를 JSON reason에 작성
 
 source link를 추가한 documented 항목은 finalize가 자동 확인한다. pending, 근거 없는 backlog, 이유 없는 ignore는 실패한다.
+
+`저장소 커버리지 처리` JSON도 같은 세 상태를 쓴다. candidate member source link가 `## 근거`에 있으면 finalize가 plan의 `pending`을 `documented`로 확인할 수 있다. 모든 candidate ID와 fingerprint를 유지하고 근거 없는 backlog나 이유 없는 ignored를 남기지 않는다. 최초 생성과 membership 변경은 `_plan.md`가 필수다.
+
+토큰 제한 때문에 병합된 `group-*` candidate는 필요한 항목만 펼친다.
+
+```bash
+python3 -B <skill-dir>/scripts/project_context_update.py coverage-members . \
+  --source-commit "$PROJECT_CONTEXT_SOURCE_COMMIT" \
+  --candidate-id '<group-id>' \
+  --json
+```
+
+출력 member 전체를 확인하지 않고 sample 3개만으로 후보 전체를 검토했다고 판단하지 않는다.
+
+`로컬 컨텍스트 드리프트 처리`에는 metadata 밖이거나 이전 metadata hash가 없거나 달라진 ignored/untracked context page·area index마다 `reviewed`와 reason을 기록하거나 실제로 제거한다. update에서 새 concept를 추가하거나 local-only page·area index를 의도적으로 수정했다면 해당 경로를 reviewed로 표시한다. helper가 finalize 중 결정적으로 새로 생성한 index만 자동 승인하며, 기존 로컬 파일은 wiki에 자동 채택하지 않는다.
 
 source 조사에는 고정한 Git tree를 사용한다.
 
@@ -109,13 +135,14 @@ python3 -B <skill-dir>/scripts/validate_project_context.py .
 finalize 순서:
 
 1. managed path·symlink 경계 확인
-2. 전체 context tree에서 index preflight 후 동기화
-3. committed plan과 unmapped resolution 확인
-4. page/source/hash metadata candidate 생성
-5. source link가 고정한 source commit tree에 존재하는지 포함해 candidate 전체 검증
-6. `_plan.md` 안전 삭제
-7. metadata 원자 교체
-8. on-disk 최종 검증
+2. pinned `HEAD`와 기존 context Git lineage 확인
+3. local-only context drift resolution 확인
+4. 전체 context tree에서 index preflight 후 동기화
+5. committed plan의 unmapped·repository coverage resolution 확인
+6. page/source/page·index hash metadata candidate 생성
+7. source link가 고정한 source commit tree에 존재하는지 포함해 candidate 전체 검증
+8. `_plan.md` 안전 삭제 후 metadata 원자 교체
+9. on-disk 최종 검증
 
 candidate 또는 최종 검증이 실패하면 기존 metadata 기준점을 보존한다. metadata 교체 뒤 실패하면 metadata와 plan을 복구한다.
 

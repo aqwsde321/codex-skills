@@ -17,6 +17,20 @@ area 이름은 architecture, workflow, domain 같은 고정 enum이 아니다. �
 
 초기 생성은 concept 최대 12개를 soft cap으로 삼고 최소 개수는 강제하지 않는다. 이후 실제 개념이 생길 때 확장한다. page 수 자체보다 중복, semantic orphan, 근거 없는 얇은 page를 경계한다.
 
+## 저장소 커버리지
+
+helper는 고정한 committed Git tree의 context-relevant 파일을 겹치지 않는 directory bucket으로 나눈다. test, operations, docs, config 같은 큰 root는 별도 후보로 유지하고 source tree는 namespace를 압축한 뒤 필요한 범위만 분할한다. 64개를 넘으면 가장 작은 후보를 결정적으로 묶되 저장소 전체를 한 후보로 축소하지 않는다. 각 항목은 root, scope, file count, membership fingerprint, 최대 3개 sample만 plan에 표시한다. private-key·credential 후보와 명백한 dependency/build artifact는 inventory에서 제외하고 읽지 않는다.
+
+coverage candidate는 문서 taxonomy가 아니다. 여러 candidate를 하나의 workflow나 domain concept로 설명할 수 있고, 하나의 candidate가 여러 concept의 근거가 될 수도 있다. concept 최소 개수는 여전히 강제하지 않는다.
+
+각 candidate는 다음 중 하나로 해소한다.
+
+- `documented`: 홈 또는 concept의 `## 근거`가 candidate member source를 사용함
+- `backlog`: 홈의 `## 문서화 백로그` 한 항목에 candidate member source와 사유가 있음
+- `ignored`: 문서 범위 밖인 구체적 이유가 있음
+
+`pending`, 누락, 중복, 현재 Git tree와 다른 fingerprint의 candidate는 finalize 실패다. 최초 생성과 membership 변경은 `_plan.md` 없는 자동 확정을 허용하지 않는다. 이 gate는 directory 단위 대영역 누락을 줄이지만 semantic domain을 기계적으로 증명하지는 않는다. sample만 보지 말고 candidate root의 entrypoint, 소유권, 호출 흐름을 조사한다.
+
 ## 홈
 
 `docs/project-context.md`는 router다. 프로젝트 개요, 전역 변경 주의점, 선택적 `## 문서화 백로그`, 최소 source 근거를 둔다. concept가 있는 multi-page wiki에서만 helper가 generated `## 컨텍스트 인덱스`를 둔다. body는 4,000자 이하로 유지한다.
@@ -87,7 +101,10 @@ semantic graph는 concept 본문 링크만 사용한다. 홈·area index navigat
 - `updated_at`, `run_mode`
 - `source_commit`, `source_commit_short`, `reviewed_commit`
 - `primary_doc`, `pages`, `indexes`
-- `doc_sources`, `doc_hashes`, `content_hash`
+- `doc_sources`, `doc_hashes`, `index_hashes`, `content_hash`
 - `unmapped_resolutions`
+- `coverage_version`, `coverage_resolutions`
 
-`pages`는 홈과 concept, `indexes`는 area index다. `doc_sources`와 `doc_hashes` key는 `pages`와 정확히 같아야 한다. `source_commit`과 `reviewed_commit`은 mutable ref나 short SHA가 아닌 canonical full object ID다.
+`pages`는 홈과 concept, `indexes`는 area index다. `doc_sources`와 `doc_hashes` key는 `pages`와 정확히 같고 `index_hashes` key는 `indexes`와 정확히 같아야 한다. `source_commit`과 `reviewed_commit`은 mutable ref나 short SHA가 아닌 canonical full object ID다.
+
+coverage candidate와 resolution은 metadata의 `reviewed_commit` tree에 고정한다. 본문이 설명하는 기준점은 `source_commit`이며, no-op review로 본문을 바꾸지 않아도 coverage 검토 기준은 `reviewed_commit`까지 전진할 수 있다.

@@ -44,9 +44,15 @@ from project_context_agents import (  # noqa: E402
     START_MARKER as AGENT_START_MARKER,
 )
 from project_context_contract import (  # noqa: E402
+    COVERAGE_VERSION,
     GENERATOR,
     GENERATOR_VERSION,
     SCHEMA_VERSION,
+)
+from project_context_coverage import (  # noqa: E402
+    coverage_candidate_map,
+    coverage_candidates_at_commit,
+    public_coverage_candidates,
 )
 from project_context_markdown import (  # noqa: E402
     is_external_link_target as is_external_target,
@@ -63,6 +69,7 @@ from project_context_safety import (  # noqa: E402
     atomic_write_text,
     canonical_commit_oid,
     context_tree_symlinks,
+    git_ignored_paths,
     is_utc_millisecond_timestamp,
     normalize_utc_millisecond_timestamp,
     require_expected_path,
@@ -86,6 +93,10 @@ PLAN_SENTINEL = "# 프로젝트 컨텍스트 임시 계획"
 LEGACY_PLAN_SENTINELS = ("# Project Context Draft Plan",)
 UNMAPPED_START_MARKER = "<!-- project-context:unmapped:start -->"
 UNMAPPED_END_MARKER = "<!-- project-context:unmapped:end -->"
+COVERAGE_START_MARKER = "<!-- project-context:coverage:start -->"
+COVERAGE_END_MARKER = "<!-- project-context:coverage:end -->"
+LOCAL_CONTEXT_START_MARKER = "<!-- project-context:local-context:start -->"
+LOCAL_CONTEXT_END_MARKER = "<!-- project-context:local-context:end -->"
 HIGH_SIGNAL_PATHS = {
     "AGENTS.md",
     "CLAUDE.md",
@@ -137,6 +148,17 @@ def safe_json_dumps(value, *, indent: int = 2) -> str:
     except UnicodeEncodeError:
         return json.dumps(value, indent=indent, ensure_ascii=True)
     return rendered
+
+
+def markdown_scalar(value: object) -> str:
+    return (
+        str(value)
+        .replace("%", "%25")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+        .replace("<", "%3C")
+        .replace(">", "%3E")
+    )
 
 
 def run_git(root: Path, args: list[str]) -> str:
@@ -283,6 +305,42 @@ def read_source_commit_from_doc(root: Path, doc_rel: str) -> str | None:
         return None
     source_commit = parse_frontmatter(read_text(doc_path)).get("source_commit")
     return source_commit.strip() if source_commit else None
+
+
+def context_lineage_conflict(
+    root: Path,
+    doc_rel: str,
+    metadata_rel: str,
+) -> dict[str, str] | None:
+    full_head, _ = git_head(root)
+    if not full_head:
+        return None
+    document_ref = read_source_commit_from_doc(root, doc_rel)
+    document_source = (
+        canonical_commit_oid(root, document_ref) if document_ref else None
+    )
+    metadata = read_json(root / metadata_rel) or {}
+    metadata_ref = metadata.get("source_commit")
+    metadata_source = (
+        canonical_commit_oid(root, metadata_ref)
+        if isinstance(metadata_ref, str)
+        else None
+    )
+    for source_name, source in (
+        (doc_rel, document_source),
+        (f"{metadata_rel}#source_commit", metadata_source),
+    ):
+        if source and not git_commit_is_ancestor(root, source, full_head):
+            return {
+                "source_commit": source,
+                "current_head": full_head,
+                "source": source_name,
+                "message": (
+                    "existing project context belongs to another Git history; "
+                    "reinitialize the managed context before updating"
+                ),
+            }
+    return None
 
 
 def load_previous_context(root: Path, doc_rel: str, metadata_rel: str) -> tuple[str | None, str | None, str]:
@@ -665,9 +723,11 @@ def run_git_block_from_changes(rows: list[dict]) -> str:
         path = row.get("path", "")
         old_path = row.get("old_path")
         if old_path:
-            lines.append(f"{status}\t{old_path}\t{path}")
+            lines.append(
+                f"{status}\t{markdown_scalar(old_path)}\t{markdown_scalar(path)}"
+            )
         else:
-            lines.append(f"{status}\t{path}")
+            lines.append(f"{status}\t{markdown_scalar(path)}")
     return "\n".join(lines)
 
 
@@ -750,23 +810,153 @@ def context_index_needs_sync(root: Path, doc_rel: str, docs: list[str]) -> bool:
     return bool(pending_writes)
 
 
+def git_untracked_paths(root: Path, paths: list[str]) -> list[str]:
+    unique_paths = sorted(set(paths))
+    if not unique_paths:
+        return []
+    tracked = {
+        os.fsdecode(path)
+        for path in run_git_bytes(
+            root,
+            [
+                "--literal-pathspecs",
+                "ls-files",
+                "-z",
+                "--cached",
+                "--",
+                *unique_paths,
+            ],
+        ).split(b"\0")
+        if path
+    }
+    return [path for path in unique_paths if path not in tracked]
+
+
+def local_context_drift_paths(
+    root: Path,
+    docs: list[str],
+    pages: list[str],
+    indexes: list[str],
+    doc_hashes: dict[str, str],
+    index_hashes: dict[str, str],
+    persisted_metadata: dict | None,
+    doc_rel: str,
+) -> list[str]:
+    if not isinstance(persisted_metadata, dict) or not persisted_metadata:
+        return []
+    recorded_docs: set[str] = set()
+    for field in ("pages", "indexes"):
+        value = persisted_metadata.get(field)
+        if isinstance(value, list):
+            recorded_docs.update(path for path in value if isinstance(path, str))
+    unrecorded = {
+        doc
+        for doc in docs
+        if doc not in {doc_rel, DEFAULT_TEMP_PLAN} and doc not in recorded_docs
+    }
+    previous_doc_hashes = persisted_metadata.get("doc_hashes")
+    previous_index_hashes = persisted_metadata.get("index_hashes")
+
+    def changed_recorded_paths(
+        paths: list[str],
+        current_hashes: dict[str, str],
+        previous_hashes: object,
+    ) -> set[str]:
+        previous = previous_hashes if isinstance(previous_hashes, dict) else {}
+        return {
+            path
+            for path in paths
+            if path in recorded_docs
+            and (
+                not isinstance(previous.get(path), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", previous[path])
+                or previous[path] != current_hashes.get(path)
+            )
+        }
+
+    changed_recorded = changed_recorded_paths(
+        pages, doc_hashes, previous_doc_hashes
+    ) | changed_recorded_paths(indexes, index_hashes, previous_index_hashes)
+    return git_untracked_paths(root, sorted(unrecorded | changed_recorded))
+
+
 def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
     require_git_repository(root)
     full_head, short_head = git_head(root)
+    if not full_head:
+        raise ValueError("cannot resolve current HEAD for project-context planning")
     git_status = run_git(root, ["status", "--short", "--untracked-files=all"])
     status_changes = parse_status_z(
         run_git_bytes(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])
     )
     last_update_metadata, last_update_metadata_source = load_last_update_metadata(root, metadata_rel)
+    persisted_metadata = read_json(root / metadata_rel)
+    lineage_conflict = context_lineage_conflict(root, doc_rel, metadata_rel)
     previous_commit, previous_updated_at, previous_source = load_previous_context(root, doc_rel, metadata_rel)
+    if lineage_conflict:
+        previous_commit = None
+        previous_updated_at = None
+        previous_source = "foreign-history"
     docs = discover_docs(root, doc_rel)
     inventory = wiki_inventory(docs, doc_rel)
     pages = list(inventory["pages"])
     indexes = list(inventory["indexes"])
+    drift_pages = sorted(set(pages) | set(inventory["flat_pages"]))
     source_map = collect_doc_sources(root, pages)
     doc_hashes = page_content_hashes(root, pages)
+    drift_doc_hashes = page_content_hashes(root, drift_pages)
+    index_hashes = page_content_hashes(root, indexes)
     current_content_hash = docs_content_hash(root, docs)
-    persisted_metadata = read_json(root / metadata_rel)
+    coverage_candidates_full = coverage_candidates_at_commit(root, full_head)
+    coverage_candidates = public_coverage_candidates(coverage_candidates_full)
+    persisted_coverage_metadata = (
+        persisted_metadata
+        if metadata_coverage_is_in_history(root, persisted_metadata, full_head)
+        else None
+    )
+    coverage_resolutions = coverage_resolutions_for_plan(
+        root,
+        coverage_candidates_full,
+        pages,
+        persisted_coverage_metadata,
+    )
+    persisted_coverage = _metadata_coverage_resolutions(
+        persisted_coverage_metadata
+    )
+    coverage_review_required = (
+        not persisted_coverage_metadata
+        or persisted_coverage_metadata.get("coverage_version") != COVERAGE_VERSION
+        or {
+            entry["id"]: entry["fingerprint"]
+            for entry in persisted_coverage
+        }
+        != {
+            candidate["id"]: candidate["fingerprint"]
+            for candidate in coverage_candidates_full
+        }
+        or any(entry["resolution"] == "pending" for entry in coverage_resolutions)
+    )
+    if not coverage_review_required:
+        try:
+            _resolve_coverage_entries(
+                coverage_candidates_full,
+                persisted_coverage,
+                collect_evidence_sources(root, pages),
+                _backlog_source_paths(root),
+                require_exact_entries=True,
+            )
+        except ValueError:
+            coverage_review_required = True
+    local_only_context_drift = local_context_drift_paths(
+        root,
+        docs,
+        drift_pages,
+        indexes,
+        drift_doc_hashes,
+        index_hashes,
+        persisted_metadata,
+        doc_rel,
+    )
     previous_doc_hashes = (
         persisted_metadata.get("doc_hashes")
         if isinstance(persisted_metadata, dict)
@@ -776,10 +966,25 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
     changed_context_pages = (
         sorted(
             page
-            for page, content_hash in doc_hashes.items()
+            for page, content_hash in drift_doc_hashes.items()
             if previous_doc_hashes.get(page) != content_hash
         )
         if previous_doc_hashes is not None
+        else []
+    )
+    previous_index_hashes = (
+        persisted_metadata.get("index_hashes")
+        if isinstance(persisted_metadata, dict)
+        and isinstance(persisted_metadata.get("index_hashes"), dict)
+        else None
+    )
+    changed_context_indexes = (
+        sorted(
+            index
+            for index, content_hash in index_hashes.items()
+            if previous_index_hashes.get(index) != content_hash
+        )
+        if previous_index_hashes is not None
         else []
     )
     migration_required = bool(inventory["flat_pages"]) or bool(
@@ -795,14 +1000,18 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
             "indexes": indexes,
             "doc_sources": source_map,
             "doc_hashes": doc_hashes,
+            "index_hashes": index_hashes,
             "content_hash": current_content_hash,
         }.items()
     )
     context_index_stale = context_index_needs_sync(root, doc_rel, docs)
     structure_issues = document_structure_issues(root, doc_rel, docs)
-    has_previous_context = previous_commit is not None or previous_updated_at is not None
+    has_previous_context = (
+        not lineage_conflict
+        and (previous_commit is not None or previous_updated_at is not None)
+    )
     missing_last_update_warning = None
-    if (root / doc_rel).exists() and not has_previous_context:
+    if (root / doc_rel).exists() and not has_previous_context and not lineage_conflict:
         missing_last_update_warning = "No previous project-context update baseline was found; review recent git history before editing."
     commit_label, commit_output, since_label, since_changes, dirty_label, dirty_changes = collect_git_changes(
         root,
@@ -886,7 +1095,9 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
         if neighbors
     }
     budget_warnings = soft_diff_budget_warnings(source_change_paths, affected_docs, doc_rel)
-    if not (root / doc_rel).exists():
+    if lineage_conflict:
+        recommended_action = "reinitialize-diverged-context"
+    elif not (root / doc_rel).exists():
         recommended_action = "create-docs"
     elif migration_required:
         recommended_action = "migrate-wiki-schema"
@@ -894,6 +1105,10 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
         recommended_action = "update-affected-docs"
     elif source_change_paths:
         recommended_action = "review-unmapped-changes"
+    elif local_only_context_drift:
+        recommended_action = "review-local-only-context-drift"
+    elif coverage_review_required:
+        recommended_action = "review-repository-coverage"
     elif generated_context_doc_changes:
         recommended_action = "review-generated-doc-changes"
     elif structure_issues:
@@ -903,9 +1118,17 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
     else:
         recommended_action = "no-op"
     required_actions = [recommended_action]
+    if coverage_review_required and "review-repository-coverage" not in required_actions:
+        required_actions.append("review-repository-coverage")
+    if (
+        local_only_context_drift
+        and "review-local-only-context-drift" not in required_actions
+    ):
+        required_actions.append("review-local-only-context-drift")
     if (
         (root / doc_rel).exists()
         and not has_previous_context
+        and not lineage_conflict
         and since_changes
         and "review-recent-history" not in required_actions
     ):
@@ -925,6 +1148,7 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
         "previous_updated_at": previous_updated_at,
         "last_update_metadata": last_update_metadata,
         "last_update_metadata_source": last_update_metadata_source,
+        "context_lineage_conflict": lineage_conflict,
         "has_previous_context": has_previous_context,
         "missing_last_update_warning": missing_last_update_warning,
         "previous_commit_source": previous_source,
@@ -937,7 +1161,14 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
         "migration_required": migration_required,
         "doc_sources": source_map,
         "doc_hashes": doc_hashes,
+        "index_hashes": index_hashes,
+        "coverage_version": COVERAGE_VERSION,
+        "coverage_candidates": coverage_candidates,
+        "coverage_resolutions": coverage_resolutions,
+        "coverage_review_required": coverage_review_required,
+        "local_only_context_drift": local_only_context_drift,
         "changed_context_pages": changed_context_pages,
+        "changed_context_indexes": changed_context_indexes,
         "semantic_relationships": semantic_relationships,
         "related_review_candidates": related_review_candidates,
         "commit_evidence_label": commit_label,
@@ -975,9 +1206,11 @@ def format_changes(rows: list[dict]) -> list[str]:
         path = row.get("path", "")
         old_path = row.get("old_path")
         if old_path:
-            lines.append(f"  {status} {old_path} -> {path}")
+            lines.append(
+                f"  {status} {markdown_scalar(old_path)} -> {markdown_scalar(path)}"
+            )
         else:
-            lines.append(f"  {status} {path}")
+            lines.append(f"  {status} {markdown_scalar(path)}")
     return lines
 
 
@@ -997,8 +1230,9 @@ def format_structure_issues(issues: list[dict]) -> list[str]:
     if not issues:
         return ["- (none)"]
     return [
-        f"- [{issue.get('code', 'unknown')}] {issue.get('path', '(unknown)')}: "
-        f"{issue.get('message', '(no message)')}"
+        f"- [{markdown_scalar(issue.get('code', 'unknown'))}] "
+        f"{markdown_scalar(issue.get('path', '(unknown)'))}: "
+        f"{markdown_scalar(issue.get('message', '(no message)'))}"
         for issue in issues
     ]
 
@@ -1017,27 +1251,150 @@ def render_unmapped_resolution_block(paths: list[str]) -> list[str]:
     ]
 
 
-def parse_unmapped_resolutions(markdown: str) -> list[dict[str, str]]:
-    if (
-        markdown.count(UNMAPPED_START_MARKER) != 1
-        or markdown.count(UNMAPPED_END_MARKER) != 1
-    ):
-        raise ValueError("temporary plan must have one unmapped resolution block")
-    start = markdown.find(UNMAPPED_START_MARKER) + len(UNMAPPED_START_MARKER)
-    end = markdown.find(UNMAPPED_END_MARKER)
+def render_coverage_resolution_block(entries: list[dict]) -> list[str]:
+    return [
+        COVERAGE_START_MARKER,
+        "```json",
+        *safe_json_dumps(entries).splitlines(),
+        "```",
+        COVERAGE_END_MARKER,
+    ]
+
+
+def render_local_context_resolution_block(paths: list[str]) -> list[str]:
+    entries = [
+        {"path": path, "resolution": "pending", "reason": ""}
+        for path in paths
+    ]
+    return [
+        LOCAL_CONTEXT_START_MARKER,
+        "```json",
+        *safe_json_dumps(entries).splitlines(),
+        "```",
+        LOCAL_CONTEXT_END_MARKER,
+    ]
+
+
+def _parse_json_resolution_block(
+    markdown: str,
+    start_marker: str,
+    end_marker: str,
+    label: str,
+) -> list[dict]:
+    start_matches = list(
+        re.finditer(rf"(?m)^{re.escape(start_marker)}\s*$", markdown)
+    )
+    end_matches = list(
+        re.finditer(rf"(?m)^{re.escape(end_marker)}\s*$", markdown)
+    )
+    if len(start_matches) != 1 or len(end_matches) != 1:
+        raise ValueError(f"temporary plan must have one {label} resolution block")
+    start = start_matches[0].end()
+    end = end_matches[0].start()
     if start > end:
-        raise ValueError("temporary plan unmapped resolution markers are out of order")
+        raise ValueError(f"temporary plan {label} resolution markers are out of order")
     block = markdown[start:end].strip()
     if not block.startswith("```json\n") or not block.endswith("\n```"):
-        raise ValueError("temporary plan unmapped resolution block must be fenced JSON")
+        raise ValueError(
+            f"temporary plan {label} resolution block must be fenced JSON"
+        )
     try:
         value = json.loads(block[len("```json\n") : -len("\n```")])
     except json.JSONDecodeError as error:
         raise ValueError(
-            f"temporary plan unmapped resolutions are invalid JSON: {error.msg}"
+            f"temporary plan {label} resolutions are invalid JSON: {error.msg}"
         ) from error
     if not isinstance(value, list):
-        raise ValueError("temporary plan unmapped resolutions must be a list")
+        raise ValueError(f"temporary plan {label} resolutions must be a list")
+    return value
+
+
+def parse_coverage_resolutions(markdown: str) -> list[dict[str, str]]:
+    value = _parse_json_resolution_block(
+        markdown,
+        COVERAGE_START_MARKER,
+        COVERAGE_END_MARKER,
+        "coverage",
+    )
+    resolutions: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+    for entry in value:
+        if not isinstance(entry, dict):
+            raise ValueError("each coverage resolution must be an object")
+        candidate_id = entry.get("id")
+        fingerprint = entry.get("fingerprint")
+        resolution = entry.get("resolution")
+        reason = entry.get("reason")
+        if not all(
+            isinstance(item, str)
+            for item in (candidate_id, fingerprint, resolution, reason)
+        ):
+            raise ValueError(
+                "coverage resolution id, fingerprint, resolution, and reason must be strings"
+            )
+        if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+            raise ValueError(
+                f"coverage resolution fingerprint is invalid: {candidate_id}"
+            )
+        if not candidate_id or candidate_id in seen_ids:
+            raise ValueError("coverage resolution ids must be non-empty and unique")
+        if resolution not in {"pending", "documented", "backlog", "ignored"}:
+            raise ValueError(
+                f"invalid coverage resolution for {candidate_id}: {resolution}"
+            )
+        seen_ids.add(candidate_id)
+        resolutions.append(
+            {
+                "id": candidate_id,
+                "fingerprint": fingerprint,
+                "resolution": resolution,
+                "reason": reason.strip(),
+            }
+        )
+    return resolutions
+
+
+def parse_local_context_resolutions(markdown: str) -> list[dict[str, str]]:
+    value = _parse_json_resolution_block(
+        markdown,
+        LOCAL_CONTEXT_START_MARKER,
+        LOCAL_CONTEXT_END_MARKER,
+        "local context",
+    )
+    resolutions: list[dict[str, str]] = []
+    seen_paths: set[str] = set()
+    for entry in value:
+        if not isinstance(entry, dict):
+            raise ValueError("each local context resolution must be an object")
+        path = entry.get("path")
+        resolution = entry.get("resolution")
+        reason = entry.get("reason")
+        if not all(isinstance(item, str) for item in (path, resolution, reason)):
+            raise ValueError(
+                "local context resolution path, resolution, and reason must be strings"
+            )
+        if not path or path in seen_paths:
+            raise ValueError(
+                "local context resolution paths must be non-empty and unique"
+            )
+        if resolution not in {"pending", "reviewed", "removed"}:
+            raise ValueError(
+                f"invalid local context resolution for {path}: {resolution}"
+            )
+        seen_paths.add(path)
+        resolutions.append(
+            {"path": path, "resolution": resolution, "reason": reason.strip()}
+        )
+    return resolutions
+
+
+def parse_unmapped_resolutions(markdown: str) -> list[dict[str, str]]:
+    value = _parse_json_resolution_block(
+        markdown,
+        UNMAPPED_START_MARKER,
+        UNMAPPED_END_MARKER,
+        "unmapped",
+    )
 
     resolutions: list[dict[str, str]] = []
     seen_paths: set[str] = set()
@@ -1060,27 +1417,333 @@ def parse_unmapped_resolutions(markdown: str) -> list[dict[str, str]]:
     return resolutions
 
 
+def _h2_section(markdown: str, heading_pattern: str) -> str:
+    heading = re.search(
+        rf"(?m)^##\s+{heading_pattern}\s*$",
+        markdown,
+    )
+    if not heading:
+        return ""
+    next_heading = re.search(r"(?m)^##\s+", markdown[heading.end() :])
+    end = heading.end() + next_heading.start() if next_heading else len(markdown)
+    return markdown[heading.end() : end]
+
+
+def collect_evidence_sources(root: Path, pages: list[str]) -> set[str]:
+    sources: set[str] = set()
+    for page in pages:
+        path = root / page
+        if path.is_symlink() or not path.is_file():
+            continue
+        section = _h2_section(read_text(path), "근거")
+        for link in iter_relative_links(section):
+            rel = repo_relative_link_path(page, link)
+            if rel is not None and not is_generated_doc_path(rel):
+                sources.add(rel)
+    return sources
+
+
 def _backlog_source_paths(root: Path) -> list[str]:
     primary_path = root / DEFAULT_DOC
     if primary_path.is_symlink() or not primary_path.is_file():
         return []
     markdown = read_text(primary_path)
-    heading = re.search(r"(?m)^##\s+문서화\s+백로그\s*$", markdown)
-    if not heading:
-        return []
-    next_heading = re.search(r"(?m)^##\s+", markdown[heading.end() :])
-    end = heading.end() + next_heading.start() if next_heading else len(markdown)
-    section = markdown[heading.end() : end]
+    section = _h2_section(markdown, r"문서화\s+백로그")
     sources: list[str] = []
-    for link in iter_relative_links(section):
-        target = (primary_path.parent / link).resolve()
-        try:
-            rel = target.relative_to(root).as_posix()
-        except ValueError:
+    for line in section.splitlines():
+        if not re.search(r"(?:사유|reason)\s*:\s*\S", line, re.IGNORECASE):
             continue
-        if not is_generated_doc_path(rel) and rel not in sources:
-            sources.append(rel)
+        for link in iter_relative_links(line):
+            rel = repo_relative_link_path(DEFAULT_DOC, link)
+            if rel is not None and not is_generated_doc_path(rel) and rel not in sources:
+                sources.append(rel)
     return sources
+
+
+def _metadata_coverage_resolutions(metadata: dict | None) -> list[dict[str, str]]:
+    if not isinstance(metadata, dict):
+        return []
+    entries = metadata.get("coverage_resolutions")
+    if not isinstance(entries, list):
+        return []
+    normalized: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return []
+        candidate_id = entry.get("id")
+        fingerprint = entry.get("fingerprint")
+        resolution = entry.get("resolution")
+        reason = entry.get("reason")
+        if (
+            not isinstance(candidate_id, str)
+            or not candidate_id
+            or candidate_id in seen_ids
+            or not isinstance(fingerprint, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+            or resolution not in {"documented", "backlog", "ignored"}
+            or not isinstance(reason, str)
+        ):
+            return []
+        seen_ids.add(candidate_id)
+        normalized.append(
+            {
+                "id": candidate_id,
+                "fingerprint": fingerprint,
+                "resolution": resolution,
+                "reason": reason.strip(),
+            }
+        )
+    return sorted(normalized, key=lambda entry: entry["id"])
+
+
+def metadata_coverage_is_in_history(
+    root: Path,
+    metadata: dict | None,
+    head: str,
+) -> bool:
+    if not isinstance(metadata, dict):
+        return False
+    source_ref = metadata.get("source_commit")
+    reviewed_ref = metadata.get("reviewed_commit")
+    source = (
+        canonical_commit_oid(root, source_ref)
+        if isinstance(source_ref, str)
+        else None
+    )
+    if source is None:
+        document_ref = read_source_commit_from_doc(root, DEFAULT_DOC)
+        source = (
+            canonical_commit_oid(root, document_ref)
+            if document_ref
+            else None
+        )
+    reviewed = (
+        canonical_commit_oid(root, reviewed_ref)
+        if isinstance(reviewed_ref, str)
+        else None
+    )
+    return bool(
+        source
+        and reviewed
+        and git_commit_is_ancestor(root, source, reviewed)
+        and git_commit_is_ancestor(root, reviewed, head)
+    )
+
+
+def _resolve_coverage_entries(
+    candidates: list[dict],
+    entries: list[dict[str, str]],
+    evidence_sources: set[str],
+    backlog_sources: list[str],
+    *,
+    require_exact_entries: bool,
+) -> list[dict[str, str]]:
+    members_by_id = coverage_candidate_map(candidates)
+    fingerprints_by_id = {
+        candidate["id"]: candidate["fingerprint"] for candidate in candidates
+    }
+    by_id = {entry["id"]: dict(entry) for entry in entries}
+    candidate_ids = set(members_by_id)
+    extra = sorted(set(by_id) - candidate_ids)
+    if extra:
+        raise ValueError(
+            "coverage resolutions contain unknown candidates: " + ", ".join(extra)
+        )
+    missing = sorted(candidate_ids - set(by_id))
+    if require_exact_entries and missing:
+        raise ValueError(
+            "coverage resolutions are missing candidates: " + ", ".join(missing)
+        )
+
+    backlog_source_set = set(backlog_sources)
+    resolved: list[dict[str, str]] = []
+    for candidate_id in sorted(candidate_ids):
+        entry = by_id.get(
+            candidate_id,
+            {
+                "id": candidate_id,
+                "fingerprint": fingerprints_by_id[candidate_id],
+                "resolution": "pending",
+                "reason": "",
+            },
+        )
+        members = members_by_id[candidate_id]
+        if entry.get("fingerprint") != fingerprints_by_id[candidate_id]:
+            raise ValueError(
+                f"coverage candidate membership changed and requires review: {candidate_id}"
+            )
+        resolution = entry["resolution"]
+        reason = entry["reason"].strip()
+        if resolution == "backlog" and reason and members & backlog_source_set:
+            resolved.append(
+                {
+                    "id": candidate_id,
+                    "fingerprint": fingerprints_by_id[candidate_id],
+                    "resolution": "backlog",
+                    "reason": reason,
+                }
+            )
+            continue
+        if members & evidence_sources:
+            resolved.append(
+                {
+                    "id": candidate_id,
+                    "fingerprint": fingerprints_by_id[candidate_id],
+                    "resolution": "documented",
+                    "reason": "",
+                }
+            )
+            continue
+        if resolution == "ignored" and reason:
+            resolved.append(
+                {
+                    "id": candidate_id,
+                    "fingerprint": fingerprints_by_id[candidate_id],
+                    "resolution": "ignored",
+                    "reason": reason,
+                }
+            )
+            continue
+        raise ValueError(
+            "coverage candidate must be documented with a source link, linked in "
+            f"backlog with a reason, or ignored with a reason: {candidate_id}"
+        )
+    return resolved
+
+
+def coverage_resolutions_for_plan(
+    root: Path,
+    candidates: list[dict],
+    pages: list[str],
+    previous_metadata: dict | None,
+) -> list[dict[str, str]]:
+    previous_by_id = {
+        entry["id"]: entry
+        for entry in _metadata_coverage_resolutions(previous_metadata)
+    }
+    backlog_sources = _backlog_source_paths(root)
+    evidence_sources = collect_evidence_sources(root, pages)
+    backlog_source_set = set(backlog_sources)
+    members_by_id = coverage_candidate_map(candidates)
+    fingerprints_by_id = {
+        candidate["id"]: candidate["fingerprint"] for candidate in candidates
+    }
+    resolutions: list[dict[str, str]] = []
+    for candidate_id in sorted(members_by_id):
+        members = members_by_id[candidate_id]
+        previous = previous_by_id.get(candidate_id)
+        if previous and previous.get("fingerprint") != fingerprints_by_id[candidate_id]:
+            previous = None
+        if previous and previous["resolution"] == "backlog":
+            if previous["reason"] and members & backlog_source_set:
+                resolutions.append(dict(previous))
+                continue
+        if members & evidence_sources:
+            resolutions.append(
+                {
+                    "id": candidate_id,
+                    "fingerprint": fingerprints_by_id[candidate_id],
+                    "resolution": "documented",
+                    "reason": "",
+                }
+            )
+            continue
+        if previous and previous["resolution"] == "ignored" and previous["reason"]:
+            resolutions.append(dict(previous))
+            continue
+        resolutions.append(
+            {
+                "id": candidate_id,
+                "fingerprint": fingerprints_by_id[candidate_id],
+                "resolution": "pending",
+                "reason": "",
+            }
+        )
+    return resolutions
+
+
+def resolve_coverage_candidates(
+    root: Path,
+    current_plan: dict,
+    plan_markdown: str | None,
+) -> list[dict[str, str]]:
+    commit = current_plan.get("current_head")
+    if not isinstance(commit, str) or not commit:
+        raise ValueError("coverage review requires a pinned current HEAD")
+    if current_plan.get("coverage_review_required") and plan_markdown is None:
+        raise ValueError(
+            "repository coverage review requires the temporary plan"
+        )
+    candidates = coverage_candidates_at_commit(root, commit)
+    entries = (
+        parse_coverage_resolutions(plan_markdown)
+        if plan_markdown is not None
+        else current_plan.get("coverage_resolutions", [])
+    )
+    if not isinstance(entries, list):
+        entries = []
+    return _resolve_coverage_entries(
+        candidates,
+        entries,
+        collect_evidence_sources(root, current_plan.get("pages", [])),
+        _backlog_source_paths(root),
+        require_exact_entries=True,
+    )
+
+
+def coverage_candidate_details(
+    root: Path,
+    source_commit: str,
+    candidate_id: str,
+) -> dict:
+    pinned_source_commit = require_pinned_head(root, source_commit)
+    matches = [
+        candidate
+        for candidate in coverage_candidates_at_commit(root, pinned_source_commit)
+        if candidate["id"] == candidate_id
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"unknown repository coverage candidate: {candidate_id}")
+    candidate = matches[0]
+    return {
+        "source_commit": pinned_source_commit,
+        **public_coverage_candidates([candidate])[0],
+        "member_paths": list(candidate["member_paths"]),
+    }
+
+
+def resolve_local_context_drift(
+    current_plan: dict,
+    plan_markdown: str | None,
+) -> list[dict[str, str]]:
+    current_paths = set(current_plan.get("local_only_context_drift", []))
+    if plan_markdown is None:
+        if current_paths:
+            raise ValueError(
+                "local-only context page must be reviewed or removed in the temporary plan: "
+                + ", ".join(sorted(current_paths))
+            )
+        return []
+    entries = parse_local_context_resolutions(plan_markdown)
+    by_path = {entry["path"]: entry for entry in entries}
+    missing = sorted(current_paths - set(by_path))
+    if missing:
+        raise ValueError(
+            "local-only context page must be reviewed or removed: "
+            + ", ".join(missing)
+        )
+    resolved: list[dict[str, str]] = []
+    for path, entry in sorted(by_path.items()):
+        if path not in current_paths:
+            resolved.append({"path": path, "resolution": "removed", "reason": ""})
+            continue
+        if entry["resolution"] != "reviewed" or not entry["reason"]:
+            raise ValueError(
+                f"local-only context page must be reviewed or removed: {path}"
+            )
+        resolved.append(entry)
+    return resolved
 
 
 def resolve_unmapped_changes(
@@ -1140,8 +1803,11 @@ def format_related_review_candidates(
         return ["- (none)"]
     lines: list[str] = []
     for doc, related_docs in related_candidates.items():
-        lines.append(f"- {doc}")
-        lines.extend(f"  - 검토: {related_doc}" for related_doc in related_docs)
+        lines.append(f"- {markdown_scalar(doc)}")
+        lines.extend(
+            f"  - 검토: {markdown_scalar(related_doc)}"
+            for related_doc in related_docs
+        )
     return lines
 
 
@@ -1160,6 +1826,8 @@ def format_plan(plan: dict) -> str:
         f"- recommended_action: {plan.get('recommended_action')}",
         f"- required_actions: {', '.join(action for action in required_actions if action)}",
         f"- migration_required: {str(bool(plan.get('migration_required'))).lower()}",
+        f"- coverage_review_required: {str(bool(plan.get('coverage_review_required'))).lower()}",
+        f"- context_lineage_conflict: {safe_json_dumps(plan.get('context_lineage_conflict')) if plan.get('context_lineage_conflict') else '(none)'}",
         f"- missing_last_update_warning: {plan.get('missing_last_update_warning') or '(none)'}",
         f"- soft_diff_budget_warning: {plan.get('soft_diff_budget_warning') or '(none)'}",
         "",
@@ -1178,7 +1846,7 @@ def format_plan(plan: dict) -> str:
     wiki_errors = plan.get("wiki_structure_errors", [])
     lines.extend(["", "## 위키 구조 오류"])
     if wiki_errors:
-        lines.extend(f"- {error}" for error in wiki_errors)
+        lines.extend(f"- {markdown_scalar(error)}" for error in wiki_errors)
     else:
         lines.append("- (none)")
     lines.extend([
@@ -1207,7 +1875,27 @@ def format_plan(plan: dict) -> str:
         "",
         "## 반영하지 않은 워크트리 소스",
         *(
-            [f"- {path}" for path in plan.get("ignored_worktree_source_paths", [])]
+            [
+                f"- {markdown_scalar(path)}"
+                for path in plan.get("ignored_worktree_source_paths", [])
+            ]
+            or ["- (none)"]
+        ),
+        "",
+        "## 저장소 커버리지 후보",
+        *(
+            format_json_block(
+                {"candidates": plan.get("coverage_candidates", [])}
+            )
+            or ["- (none)"]
+        ),
+        "",
+        "## 로컬 전용 컨텍스트 드리프트",
+        *(
+            [
+                f"- {markdown_scalar(path)}"
+                for path in plan.get("local_only_context_drift", [])
+            ]
             or ["- (none)"]
         ),
         "",
@@ -1216,19 +1904,19 @@ def format_plan(plan: dict) -> str:
     doc_sources = plan.get("doc_sources", {})
     for doc in plan.get("docs", []):
         sources = doc_sources.get(doc, [])
-        lines.append(f"- {doc}")
+        lines.append(f"- {markdown_scalar(doc)}")
         if sources:
             for source in sources:
-                lines.append(f"  - 소스: {source}")
+                lines.append(f"  - 소스: {markdown_scalar(source)}")
         else:
             lines.append("  - 소스: (없음)")
     lines.extend(["", "## 영향 문서"])
     affected_docs = plan.get("affected_docs", {})
     if affected_docs:
         for doc, paths in affected_docs.items():
-            lines.append(f"- {doc}")
+            lines.append(f"- {markdown_scalar(doc)}")
             for path in paths:
-                lines.append(f"  - 변경: {path}")
+                lines.append(f"  - 변경: {markdown_scalar(path)}")
     else:
         lines.append("- (none)")
     lines.extend(["", "## 관련 1-hop 검토 후보"])
@@ -1240,27 +1928,35 @@ def format_plan(plan: dict) -> str:
     lines.extend(["", "## 매핑되지 않은 변경"])
     unmapped = plan.get("unmapped_changes", [])
     if unmapped:
-        lines.extend(f"- {path}" for path in unmapped)
+        lines.extend(f"- {markdown_scalar(path)}" for path in unmapped)
     else:
         lines.append("- (none)")
 
     lines.extend(["", "## 생성 문서 변경"])
     generated_doc_changes = plan.get("generated_doc_changes", [])
     if generated_doc_changes:
-        lines.extend(f"- {path}" for path in generated_doc_changes)
+        lines.extend(
+            f"- {markdown_scalar(path)}" for path in generated_doc_changes
+        )
     else:
         lines.append("- (none)")
     lines.extend(["", "## 생성 컨텍스트 문서 변경"])
     generated_context_doc_changes = plan.get("generated_context_doc_changes", [])
     if generated_context_doc_changes:
-        lines.extend(f"- {path}" for path in generated_context_doc_changes)
+        lines.extend(
+            f"- {markdown_scalar(path)}"
+            for path in generated_context_doc_changes
+        )
     else:
         lines.append("- (none)")
     lines.extend(["", "## 이름 변경 경로"])
     renamed_paths = plan.get("renamed_paths", [])
     if renamed_paths:
         for renamed_path in renamed_paths:
-            lines.append(f"- {renamed_path.get('old_path')} -> {renamed_path.get('path')}")
+            lines.append(
+                f"- {markdown_scalar(renamed_path.get('old_path'))} -> "
+                f"{markdown_scalar(renamed_path.get('path'))}"
+            )
     else:
         lines.append("- (none)")
     return "\n".join(lines)
@@ -1282,6 +1978,8 @@ def format_temp_plan(plan: dict) -> str:
         f"- recommended_action: {plan.get('recommended_action')}",
         f"- required_actions: {', '.join(action for action in required_actions if action)}",
         f"- migration_required: {str(bool(plan.get('migration_required'))).lower()}",
+        f"- coverage_review_required: {str(bool(plan.get('coverage_review_required'))).lower()}",
+        f"- context_lineage_conflict: {safe_json_dumps(plan.get('context_lineage_conflict')) if plan.get('context_lineage_conflict') else '(none)'}",
         f"- missing_last_update_warning: {plan.get('missing_last_update_warning') or '(none)'}",
         f"- soft_diff_budget_warning: {plan.get('soft_diff_budget_warning') or '(none)'}",
         f"- last_update_metadata_source: {plan.get('last_update_metadata_source') or '(none)'}",
@@ -1312,14 +2010,16 @@ def format_temp_plan(plan: dict) -> str:
     wiki_errors = plan.get("wiki_structure_errors", [])
     lines.extend(["", "## 위키 구조 오류", ""])
     if wiki_errors:
-        lines.extend(f"- {error}" for error in wiki_errors)
+        lines.extend(f"- {markdown_scalar(error)}" for error in wiki_errors)
     else:
         lines.append("- (none)")
 
     lines.extend(["", "## 반영하지 않은 워크트리 소스", ""])
     ignored_worktree_sources = plan.get("ignored_worktree_source_paths", [])
     if ignored_worktree_sources:
-        lines.extend(f"- {path}" for path in ignored_worktree_sources)
+        lines.extend(
+            f"- {markdown_scalar(path)}" for path in ignored_worktree_sources
+        )
     else:
         lines.append("- (none)")
 
@@ -1329,7 +2029,7 @@ def format_temp_plan(plan: dict) -> str:
         "",
     ])
     for doc in plan.get("docs", []):
-        lines.append(f"- {doc}")
+        lines.append(f"- {markdown_scalar(doc)}")
     if not plan.get("docs"):
         lines.append("- docs/project-context.md")
 
@@ -1337,9 +2037,9 @@ def format_temp_plan(plan: dict) -> str:
     affected_docs = plan.get("affected_docs", {})
     if affected_docs:
         for doc, paths in affected_docs.items():
-            lines.append(f"- 문서: {doc}")
+            lines.append(f"- 문서: {markdown_scalar(doc)}")
             for path in paths:
-                lines.append(f"  - 소스 변경: {path}")
+                lines.append(f"  - 소스 변경: {markdown_scalar(path)}")
                 lines.append("    - 필요한 수정: 바뀐 동작을 확인하고 오래된 주장만 갱신")
                 lines.append("    - 사유: 이전 성공 실행 이후 연결된 소스가 변경됨")
     else:
@@ -1356,7 +2056,7 @@ def format_temp_plan(plan: dict) -> str:
     unmapped = plan.get("unmapped_changes", [])
     if unmapped:
         for path in unmapped:
-            lines.append(f"- 소스 변경: {path}")
+            lines.append(f"- 소스 변경: {markdown_scalar(path)}")
             lines.append("  - 영향 문서: 새 섹션이나 소스 링크가 필요한지 확인")
             lines.append("  - 사유: 이 소스를 연결한 기존 컨텍스트 문서가 없음")
     else:
@@ -1373,11 +2073,58 @@ def format_temp_plan(plan: dict) -> str:
         ]
     )
 
+    lines.extend(["", "## 저장소 커버리지 후보", ""])
+    coverage_candidates = plan.get("coverage_candidates", [])
+    if coverage_candidates:
+        lines.extend(
+            [
+                "```json",
+                *safe_json_dumps(coverage_candidates).splitlines(),
+                "```",
+            ]
+        )
+    else:
+        lines.append("- (none)")
+    lines.extend(
+        [
+            "",
+            "## 저장소 커버리지 처리",
+            "",
+            "각 후보는 documented, backlog, ignored 중 하나로 끝낸다. "
+            "documented는 해당 후보 source link, backlog는 홈 링크와 사유, "
+            "ignored는 구체적 사유가 필요하다.",
+            "group-*의 전체 범위는 pinned current_head와 candidate id로 "
+            "coverage-members 명령을 실행해 필요한 후보만 펼친다.",
+            "",
+            *render_coverage_resolution_block(
+                plan.get("coverage_resolutions", [])
+            ),
+        ]
+    )
+
+    lines.extend(["", "## 로컬 전용 컨텍스트 드리프트", ""])
+    local_context_drift = plan.get("local_only_context_drift", [])
+    if local_context_drift:
+        lines.extend(f"- {markdown_scalar(path)}" for path in local_context_drift)
+    else:
+        lines.append("- (none)")
+    lines.extend(
+        [
+            "",
+            "기존 metadata 밖 로컬 문서는 reviewed와 사유를 기록해 채택하거나 "
+            "파일을 제거한다.",
+            "",
+            *render_local_context_resolution_block(local_context_drift),
+        ]
+    )
+
     lines.extend(["", "## 생성 컨텍스트 문서 변경", ""])
     generated_context_doc_changes = plan.get("generated_context_doc_changes", [])
     if generated_context_doc_changes:
         for path in generated_context_doc_changes:
-            lines.append(f"- 컨텍스트 문서 변경: {path}")
+            lines.append(
+                f"- 컨텍스트 문서 변경: {markdown_scalar(path)}"
+            )
             lines.append("  - 조치: 로컬 문서 수정이 의도됐는지, 오래됐는지, 기록할지 확인")
     else:
         lines.append("- (none)")
@@ -1386,7 +2133,10 @@ def format_temp_plan(plan: dict) -> str:
     renamed_paths = plan.get("renamed_paths", [])
     if renamed_paths:
         for renamed_path in renamed_paths:
-            lines.append(f"- {renamed_path.get('old_path')} -> {renamed_path.get('path')}")
+            lines.append(
+                f"- {markdown_scalar(renamed_path.get('old_path'))} -> "
+                f"{markdown_scalar(renamed_path.get('path'))}"
+            )
     else:
         lines.append("- (none)")
 
@@ -1400,10 +2150,10 @@ def format_temp_plan(plan: dict) -> str:
     doc_sources = plan.get("doc_sources", {})
     if doc_sources:
         for doc, sources in doc_sources.items():
-            lines.append(f"- {doc}")
+            lines.append(f"- {markdown_scalar(doc)}")
             if sources:
                 for source in sources:
-                    lines.append(f"  - {source}")
+                    lines.append(f"  - {markdown_scalar(source)}")
             else:
                 lines.append("  - (아직 없음)")
     else:
@@ -1679,10 +2429,26 @@ def build_wiki_migration(root: Path, doc_rel: str) -> dict:
 
 def apply_wiki_migration(root: Path, doc_rel: str, run_mode: str) -> dict:
     plan_path = root / DEFAULT_TEMP_PLAN
-    if plan_path.exists() or plan_path.is_symlink():
+    if plan_path.is_symlink():
         raise ValueError(
-            f"temporary plan must be deleted before migration: {DEFAULT_TEMP_PLAN}"
+            f"temporary plan path must not be a symlink: {DEFAULT_TEMP_PLAN}"
         )
+    plan_bytes = snapshot_file_bytes(plan_path)
+    if plan_path.exists() and plan_bytes is None:
+        raise ValueError(
+            f"temporary plan path must be a regular file: {DEFAULT_TEMP_PLAN}"
+        )
+    plan_markdown = (
+        plan_bytes.decode("utf-8") if plan_bytes is not None else None
+    )
+    if plan_markdown is not None and not has_project_context_plan_sentinel(
+        plan_markdown
+    ):
+        raise ValueError("refusing to use a non-project-context plan")
+    preflight_plan = build_plan(root, doc_rel, DEFAULT_METADATA)
+    preflight_local_resolutions = resolve_local_context_drift(
+        preflight_plan, plan_markdown
+    )
     plan, documents = _prepare_wiki_migration(root, doc_rel)
     previous_metadata = read_json(root / DEFAULT_METADATA) or {}
     migration_source_commit = parse_frontmatter(documents[doc_rel])["source_commit"]
@@ -1701,7 +2467,10 @@ def apply_wiki_migration(root: Path, doc_rel: str, run_mode: str) -> dict:
         else migration_source_commit
     )
     migration_paths = sorted(
-        set(documents) | set(plan["moves"]) | {DEFAULT_METADATA}
+        set(documents)
+        | set(plan["moves"])
+        | {DEFAULT_METADATA}
+        | ({DEFAULT_TEMP_PLAN} if plan_bytes is not None else set())
     )
     originals, created_parent_dirs = _snapshot_migration_state(
         root, migration_paths
@@ -1724,6 +2493,48 @@ def apply_wiki_migration(root: Path, doc_rel: str, run_mode: str) -> dict:
 
         sync_result = sync_context_index(root, doc_rel)
         docs = discover_docs(root, doc_rel)
+        migration_inventory = wiki_inventory(docs, doc_rel)
+        migration_pages = list(migration_inventory["pages"])
+        migration_indexes = list(migration_inventory["indexes"])
+        migration_doc_hashes = page_content_hashes(root, migration_pages)
+        migration_index_hashes = page_content_hashes(root, migration_indexes)
+        migration_coverage = coverage_resolutions_for_plan(
+            root,
+            coverage_candidates_at_commit(root, migration_reviewed_commit),
+            migration_pages,
+            (
+                previous_metadata
+                if metadata_coverage_is_in_history(
+                    root, previous_metadata, migration_reviewed_commit
+                )
+                else None
+            ),
+        )
+        reviewed_reasons = {
+            plan["moves"].get(entry["path"], entry["path"]): entry["reason"]
+            for entry in preflight_local_resolutions
+            if entry["resolution"] == "reviewed"
+        }
+        migration_local_resolutions = [
+            {
+                "path": path,
+                "resolution": "reviewed",
+                "reason": reviewed_reasons.get(
+                    path,
+                    "schema v2 migration deterministically moved or generated this managed context path",
+                ),
+            }
+            for path in local_context_drift_paths(
+                root,
+                docs,
+                migration_pages,
+                migration_indexes,
+                migration_doc_hashes,
+                migration_index_hashes,
+                previous_metadata,
+                doc_rel,
+            )
+        ]
         current_hash = docs_content_hash(root, docs)
         metadata = record_metadata(
             root,
@@ -1732,8 +2543,14 @@ def apply_wiki_migration(root: Path, doc_rel: str, run_mode: str) -> dict:
             run_mode,
             True,
             current_hash,
+            coverage_resolutions=migration_coverage,
+            local_context_resolutions=migration_local_resolutions,
             reviewed_commit_override=migration_reviewed_commit,
+            allow_pending_coverage=True,
         )
+        plan_deleted = False
+        if plan_bytes is not None:
+            _, plan_deleted = delete_temp_plan(root, DEFAULT_TEMP_PLAN)
     except BaseException:
         _restore_context_writes(root, originals, "migration path")
         _remove_created_context_directories(root, created_parent_dirs)
@@ -1743,7 +2560,12 @@ def apply_wiki_migration(root: Path, doc_rel: str, run_mode: str) -> dict:
         "applied": True,
         "written_docs": sorted(written_docs),
         "sync": sync_result,
+        "plan_deleted": plan_deleted if plan_bytes is not None else False,
         "metadata": metadata,
+        "coverage_pending": any(
+            entry["resolution"] == "pending"
+            for entry in metadata.get("coverage_resolutions", [])
+        ),
     }
 
 
@@ -1927,13 +2749,19 @@ def record_metadata(
     *,
     write: bool = True,
     unmapped_resolutions: list[dict[str, str]] | None = None,
+    coverage_resolutions: list[dict[str, str]] | None = None,
+    local_context_resolutions: list[dict[str, str]] | None = None,
     reviewed_commit_override: str | None = None,
+    allow_pending_coverage: bool = False,
 ) -> dict:
     require_expected_path("primary context document", doc_rel, DEFAULT_DOC)
     require_expected_path("metadata path", metadata_rel, DEFAULT_METADATA)
     require_git_repository(root)
     require_regular_file_or_missing(root, metadata_rel, "metadata path")
     full_head, short_head = git_head(root)
+    lineage_conflict = context_lineage_conflict(root, doc_rel, metadata_rel)
+    if lineage_conflict:
+        raise ValueError(lineage_conflict["message"])
     docs = discover_docs(root, doc_rel)
     inventory = wiki_inventory(docs, doc_rel)
     if inventory["errors"]:
@@ -1943,8 +2771,33 @@ def record_metadata(
     document_counts = wiki_document_counts(doc_rel, pages, indexes)
     source_map = collect_doc_sources(root, pages)
     doc_hashes = page_content_hashes(root, pages)
+    index_hashes = page_content_hashes(root, indexes)
     content_hash = docs_content_hash(root, docs)
     previous_metadata = read_json(root / metadata_rel) or {}
+    local_drift = local_context_drift_paths(
+        root,
+        docs,
+        pages,
+        indexes,
+        doc_hashes,
+        index_hashes,
+        previous_metadata,
+        doc_rel,
+    )
+    reviewed_local_paths = {
+        entry.get("path")
+        for entry in (local_context_resolutions or [])
+        if isinstance(entry, dict)
+        and entry.get("resolution") == "reviewed"
+        and isinstance(entry.get("reason"), str)
+        and entry["reason"].strip()
+    }
+    unresolved_local_drift = sorted(set(local_drift) - reviewed_local_paths)
+    if unresolved_local_drift:
+        raise ValueError(
+            "local-only context page must be reviewed or removed in the temporary plan: "
+            + ", ".join(unresolved_local_drift)
+        )
     resolutions = unmapped_resolutions or []
     override_reviewed_commit = (
         canonical_commit_oid(root, reviewed_commit_override)
@@ -1953,6 +2806,73 @@ def record_metadata(
     )
     if reviewed_commit_override and override_reviewed_commit is None:
         raise ValueError("reviewed_commit override must be a canonical full commit ID")
+    target_reviewed_commit = override_reviewed_commit or full_head
+    coverage_candidates = coverage_candidates_at_commit(
+        root, target_reviewed_commit
+    )
+    previous_coverage_is_valid = metadata_coverage_is_in_history(
+        root,
+        previous_metadata,
+        target_reviewed_commit,
+    )
+    coverage_entries = (
+        coverage_resolutions
+        if coverage_resolutions is not None
+        else (
+            _metadata_coverage_resolutions(previous_metadata)
+            if previous_coverage_is_valid
+            else []
+        )
+    )
+    previous_coverage_field = previous_metadata.get("coverage_resolutions")
+    if not allow_pending_coverage and coverage_resolutions is None and (
+        previous_metadata.get("coverage_version") != COVERAGE_VERSION
+        or not previous_coverage_is_valid
+        or not isinstance(previous_coverage_field, list)
+        or (bool(previous_coverage_field) and not coverage_entries)
+    ):
+        raise ValueError(
+            "repository coverage review requires explicit plan resolutions"
+        )
+    if allow_pending_coverage:
+        candidate_ids = {candidate["id"] for candidate in coverage_candidates}
+        candidate_fingerprints = {
+            candidate["id"]: candidate["fingerprint"]
+            for candidate in coverage_candidates
+        }
+        entry_ids = [
+            entry.get("id")
+            for entry in coverage_entries
+            if isinstance(entry, dict)
+        ]
+        if (
+            len(entry_ids) != len(set(entry_ids))
+            or set(entry_ids) != candidate_ids
+            or any(
+                not isinstance(entry, dict)
+                or entry.get("fingerprint")
+                != candidate_fingerprints.get(entry.get("id"))
+                or entry.get("resolution")
+                not in {"pending", "documented", "backlog", "ignored"}
+                or not isinstance(entry.get("reason"), str)
+                for entry in coverage_entries
+            )
+        ):
+            raise ValueError(
+                "migration coverage entries must exactly match the reviewed inventory"
+            )
+        resolved_coverage = sorted(
+            (dict(entry) for entry in coverage_entries),
+            key=lambda entry: entry["id"],
+        )
+    else:
+        resolved_coverage = _resolve_coverage_entries(
+            coverage_candidates,
+            coverage_entries,
+            collect_evidence_sources(root, pages),
+            _backlog_source_paths(root),
+            require_exact_entries=True,
+        )
     docs_unchanged = docs_unchanged_for_recording(
         root,
         previous_metadata,
@@ -2026,7 +2946,10 @@ def record_metadata(
         "indexes": indexes,
         "doc_sources": source_map,
         "doc_hashes": doc_hashes,
+        "index_hashes": index_hashes,
         "unmapped_resolutions": resolutions,
+        "coverage_version": COVERAGE_VERSION,
+        "coverage_resolutions": resolved_coverage,
         "content_hash": content_hash,
     }
     previous_updated_at = previous_metadata.get("updated_at")
@@ -2082,7 +3005,6 @@ def record_metadata(
     else:
         source_commit = full_head
         source_commit_short = short_head
-    target_reviewed_commit = override_reviewed_commit or full_head
     if source_commit and target_reviewed_commit and (
         not git_commit_is_ancestor(root, source_commit, target_reviewed_commit)
         or not git_commit_is_ancestor(root, target_reviewed_commit, "HEAD")
@@ -2103,7 +3025,10 @@ def record_metadata(
         "indexes": indexes,
         "doc_sources": source_map,
         "doc_hashes": doc_hashes,
+        "index_hashes": index_hashes,
         "unmapped_resolutions": resolutions,
+        "coverage_version": COVERAGE_VERSION,
+        "coverage_resolutions": resolved_coverage,
         "content_hash": content_hash,
     }
     if not write:
@@ -2135,6 +3060,23 @@ def finalize_context(
     require_expected_path("metadata path", metadata_rel, DEFAULT_METADATA)
     require_regular_file_or_missing(root, metadata_rel, "metadata path")
     pinned_source_commit = require_pinned_head(root, source_commit)
+    plan_path = root / DEFAULT_TEMP_PLAN
+    plan_bytes = snapshot_file_bytes(plan_path)
+    if (plan_path.exists() or plan_path.is_symlink()) and plan_bytes is None:
+        raise ValueError(
+            f"temporary plan must be a regular file: {DEFAULT_TEMP_PLAN}"
+        )
+    plan_markdown = (
+        plan_bytes.decode("utf-8") if plan_bytes is not None else None
+    )
+    preflight_plan = build_plan(root, doc_rel, metadata_rel)
+    if preflight_plan.get("context_lineage_conflict"):
+        raise ValueError(
+            preflight_plan["context_lineage_conflict"]["message"]
+        )
+    local_context_resolutions = resolve_local_context_drift(
+        preflight_plan, plan_markdown
+    )
 
     current_docs = [
         doc
@@ -2144,6 +3086,19 @@ def finalize_context(
     sync_result, pending_index_writes = _prepare_context_index_sync(
         root, doc_rel, current_docs
     )
+    record_local_context_resolutions = list(local_context_resolutions)
+    reviewed_local_paths = {
+        entry["path"] for entry in record_local_context_resolutions
+    }
+    for path in sorted(pending_index_writes):
+        if path not in reviewed_local_paths:
+            record_local_context_resolutions.append(
+                {
+                    "path": path,
+                    "resolution": "reviewed",
+                    "reason": "finalize generated the deterministic context index",
+                }
+            )
     docs_unchanged = docs_unchanged_for_recording(
         root,
         read_json(root / metadata_rel) or {},
@@ -2157,15 +3112,6 @@ def finalize_context(
             raise ValueError(
                 "changed project context must use the pinned source commit"
             )
-    plan_path = root / DEFAULT_TEMP_PLAN
-    plan_bytes = snapshot_file_bytes(plan_path)
-    if (plan_path.exists() or plan_path.is_symlink()) and plan_bytes is None:
-        raise ValueError(
-            f"temporary plan must be a regular file: {DEFAULT_TEMP_PLAN}"
-        )
-    plan_markdown = (
-        plan_bytes.decode("utf-8") if plan_bytes is not None else None
-    )
     metadata_path = root / metadata_rel
     original_metadata = snapshot_file_bytes(metadata_path)
     plan_deleted = False
@@ -2177,6 +3123,9 @@ def finalize_context(
         current_plan = build_plan(root, doc_rel, metadata_rel)
         require_pinned_head(root, pinned_source_commit)
         resolutions = resolve_unmapped_changes(root, current_plan, plan_markdown)
+        coverage_resolutions = resolve_coverage_candidates(
+            root, current_plan, plan_markdown
+        )
         preview = record_metadata(
             root,
             doc_rel,
@@ -2186,6 +3135,8 @@ def finalize_context(
             before_hash,
             write=False,
             unmapped_resolutions=resolutions,
+            coverage_resolutions=coverage_resolutions,
+            local_context_resolutions=record_local_context_resolutions,
             reviewed_commit_override=pinned_source_commit,
         )
         candidate = preview["candidate"]
@@ -2231,6 +3182,8 @@ def finalize_context(
         "review_only": bool(preview.get("review_only")),
         "sync": sync_result,
         "unmapped_resolutions": resolutions,
+        "coverage_resolutions": coverage_resolutions,
+        "local_context_resolutions": record_local_context_resolutions,
         "document_counts": preview["document_counts"],
         "messages": final_messages,
         "warnings": final_warnings,
@@ -2239,12 +3192,13 @@ def finalize_context(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Plan or record Codex-native project context updates.")
-    parser.add_argument("command", choices=["plan", "write-plan", "delete-plan", "migrate", "sync-index", "snapshot", "record", "finalize"], help="plan prints update impact; write-plan creates a temporary docs plan; delete-plan removes the temporary plan safely; migrate plans or applies schema v2 hierarchy migration; sync-index refreshes deterministic wiki indexes; snapshot prints the current docs content hash; record writes metadata directly; finalize syncs indexes, validates a metadata candidate, removes the plan, and records atomically.")
+    parser.add_argument("command", choices=["plan", "write-plan", "delete-plan", "migrate", "sync-index", "snapshot", "coverage-members", "record", "finalize"], help="plan prints update impact; write-plan creates a temporary docs plan; delete-plan removes the temporary plan safely; migrate plans or applies schema v2 hierarchy migration; sync-index refreshes deterministic wiki indexes; snapshot prints the current docs content hash; coverage-members expands one bounded coverage candidate; record writes metadata directly; finalize syncs indexes, validates a metadata candidate, removes the plan, and records atomically.")
     parser.add_argument("repo_root", nargs="?", default=".", help="Repository root.")
     parser.add_argument("--mode", choices=["init", "update"], default="update", help="Project context run mode stored in metadata.")
     parser.add_argument("--if-changed", action="store_true", help="Preserve the documentation source commit when docs are unchanged while recording newly reviewed commits.")
     parser.add_argument("--before-hash", help="Docs content hash captured before the run. With --if-changed, metadata is skipped when it still matches.")
     parser.add_argument("--source-commit", help="Canonical full HEAD pinned before snapshot and plan. Required by finalize.")
+    parser.add_argument("--candidate-id", help="Repository coverage candidate ID. Required by coverage-members.")
     parser.add_argument("--apply", action="store_true", help="Apply the migration. Without this flag, migrate is read-only.")
     parser.add_argument("--json", action="store_true", help="Print JSON output.")
     args = parser.parse_args()
@@ -2258,6 +3212,28 @@ def main() -> int:
     except ValueError as error:
         print(str(error), file=sys.stderr)
         return 2
+    if args.command == "coverage-members":
+        if not args.source_commit or not args.candidate_id:
+            print(
+                "coverage-members requires --source-commit and --candidate-id",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            details = coverage_candidate_details(
+                root, args.source_commit, args.candidate_id
+            )
+        except ValueError as error:
+            print(str(error), file=sys.stderr)
+            return 1
+        if args.json:
+            print(safe_json_dumps(details))
+        else:
+            print(f"coverage candidate: {details['id']}")
+            print(f"source commit: {details['source_commit']}")
+            for path in details["member_paths"]:
+                print(json.dumps(path, ensure_ascii=True))
+        return 0
     if args.command in {"plan", "write-plan"}:
         try:
             plan = build_plan(root, DEFAULT_DOC, DEFAULT_METADATA)
@@ -2284,6 +3260,7 @@ def main() -> int:
                         "previous_commit_source": plan.get("previous_commit_source"),
                         "last_update_metadata": plan.get("last_update_metadata"),
                         "last_update_metadata_source": plan.get("last_update_metadata_source"),
+                        "context_lineage_conflict": plan.get("context_lineage_conflict"),
                         "docs": plan.get("docs", []),
                         "pages": plan.get("pages", []),
                         "indexes": plan.get("indexes", []),
@@ -2296,11 +3273,23 @@ def main() -> int:
                         "structure_issues": plan.get("structure_issues", []),
                         "git_summary": plan.get("git_summary"),
                         "source_change_paths": plan.get("source_change_paths", []),
+                        "coverage_version": plan.get("coverage_version"),
+                        "coverage_candidates": plan.get("coverage_candidates", []),
+                        "coverage_resolutions": plan.get("coverage_resolutions", []),
+                        "coverage_review_required": plan.get(
+                            "coverage_review_required", False
+                        ),
+                        "local_only_context_drift": plan.get(
+                            "local_only_context_drift", []
+                        ),
                         "ignored_worktree_source_paths": plan.get(
                             "ignored_worktree_source_paths", []
                         ),
                         "affected_docs": plan.get("affected_docs", {}),
                         "changed_context_pages": plan.get("changed_context_pages", []),
+                        "changed_context_indexes": plan.get(
+                            "changed_context_indexes", []
+                        ),
                         "related_review_candidates": plan.get("related_review_candidates", {}),
                         "unmapped_changes": plan.get("unmapped_changes", []),
                         "generated_context_doc_changes": plan.get("generated_context_doc_changes", []),
@@ -2330,15 +3319,6 @@ def main() -> int:
         return 0
 
     if args.command == "migrate":
-        if args.apply and (
-            (root / DEFAULT_TEMP_PLAN).exists()
-            or (root / DEFAULT_TEMP_PLAN).is_symlink()
-        ):
-            print(
-                f"temporary plan must be deleted before migration: {DEFAULT_TEMP_PLAN}",
-                file=sys.stderr,
-            )
-            return 1
         try:
             result = (
                 apply_wiki_migration(root, DEFAULT_DOC, args.mode)
@@ -2354,6 +3334,11 @@ def main() -> int:
             print(f"wiki migration applied: schema {SCHEMA_VERSION}")
             print(f"moved pages: {len(result.get('moves', {}))}")
             print(f"created indexes: {len(result.get('created_indexes', []))}")
+            if result.get("coverage_pending"):
+                print(
+                    "coverage review pending: run write-plan, resolve every "
+                    "repository coverage candidate, then finalize"
+                )
         else:
             print(f"wiki migration plan: schema {result.get('from_schema_version')} -> {SCHEMA_VERSION}")
             print(f"moved pages: {len(result.get('moves', {}))}")

@@ -7,7 +7,7 @@ description: Read existing or explicitly create, refresh, and validate source-gr
 
 ## 목적
 
-저장소의 구조, 주요 흐름, 변경 위험, 검증 방법을 source-grounded 장기 위키로 유지한다. 진입점은 `docs/project-context.md`다. `init`과 `update`에서는 실행 시작 시 고정한 `HEAD`의 committed source가 문서보다 우선한다.
+저장소의 구조, 주요 흐름, 변경 위험, 검증 방법을 source-grounded 장기 위키로 유지한다. 진입점은 `docs/project-context.md`다. `init`과 `update`에서는 실행 시작 시 고정한 `HEAD`의 committed source가 문서보다 우선한다. helper는 고정한 Git tree 전체를 결정적인 coverage candidate로 나눠 큰 영역 누락을 막는다. candidate는 전 파일을 문서에 나열하거나 모두 읽었다고 주장하는 장치가 아니다.
 
 이 스킬은 외부 문서화 서비스나 코드 인덱서를 설치·설정·호출하지 않는다. 저장소 지침에 지정된 코드 탐색 도구만 사용한다.
 
@@ -34,6 +34,8 @@ description: Read existing or explicitly create, refresh, and validate source-gr
 현재 worktree의 `docs/project-context*`는 managed input/output이다. 정확한 사용자 초안은 보존하고, `HEAD` source와 충돌하는 내용은 고치며, generated index와 metadata는 helper가 다시 생성할 수 있다. 다른 미커밋 source 변경은 수정하거나 문서 근거로 사용하지 않는다.
 
 managed 문서와 top-level agent 진입점은 Git ignore 대상이어도 생성·갱신한다. Git에 이미 추적된 파일은 shared로 유지하고, ignore 대상인 미추적 파일만 local-only다. `.gitignore`는 허용 write가 아니므로 수정하거나 수정 승인을 요구하지 않는다. validator의 `local-only` warning으로 미추적 파일이 clone·commit에 남지 않는다는 사실을 보고한다.
+
+기존 홈 또는 metadata의 `source_commit`이 현재 `HEAD` ancestry 밖이면 다른 Git history의 문서로 간주하고 update를 중단한다. 재초기화 전 자동 병합·삭제·metadata 전진을 하지 않는다. persisted metadata 밖에 남거나 이전 hash가 없거나 달라진 ignored/untracked context page·area index도 자동 채택하지 않고 plan에서 보존 또는 제거 결정을 요구한다.
 
 ## 모드
 
@@ -62,7 +64,8 @@ managed 문서와 top-level agent 진입점은 Git ignore 대상이어도 생성
 - 홈의 `source_commit`은 위키가 설명하는 source 기준점, metadata의 `reviewed_commit`은 변경 불필요까지 확인한 기준점이다.
 - source link는 홈의 `source_commit`에 해당하는 Git tree에 존재해야 한다.
 - source와 연결되지 않은 변경은 문서화, 홈 backlog, 이유 있는 ignore 중 하나로 해소한다.
-- page hash, source map, index는 현재 파일과 일치해야 한다.
+- 모든 repository coverage candidate는 `## 근거` source가 있는 documented, 홈 backlog 근거가 있는 backlog, 구체적 이유가 있는 ignored 중 하나로 plan에서 해소한다.
+- page·area index hash, source map, generated index는 현재 파일과 일치해야 한다.
 - warning은 보고 대상이다. error 또는 non-zero exit는 완료 실패다.
 
 ## 실행 순서
@@ -72,7 +75,7 @@ managed 문서와 top-level agent 진입점은 Git ignore 대상이어도 생성
 핵심 순서:
 
 1. Git root와 committed `HEAD` 기준점 고정, worktree 상태 확인
-2. 문서 snapshot과 변경 plan 생성
+2. 문서 snapshot과 변경·repository coverage plan 생성
 3. 필요하면 legacy migration dry-run 후 적용하고 다시 계획
 4. 문서 변경 run만 `_plan.md` 생성
 5. 영향 page와 필요한 1-hop 후보 조사·작성
@@ -84,11 +87,12 @@ managed 문서와 top-level agent 진입점은 Git ignore 대상이어도 생성
 
 ## 도우미 계약
 
-- `plan`: source 변경→영향 page, 변경 page→semantic 1-hop 후보, unmapped 변경, 구조 오류를 출력
-- `write-plan`: managed `_plan.md` 생성
-- `migrate`: 기본 read-only; `--apply`일 때만 schema v2로 이동
+- `plan`: source 변경→영향 page, 변경 page→semantic 1-hop 후보, unmapped 변경, deterministic repository coverage, local-only context drift, 구조 오류를 출력
+- `write-plan`: coverage·drift resolution을 포함한 managed `_plan.md` 생성
+- `migrate`: 기본 read-only; `--apply`일 때만 schema v2로 이동하며 기존 local drift는 plan 검토를 요구
 - `sync-index`: 전체 tree를 읽고 누락 area index와 stale marker만 갱신
-- `finalize`: plan resolution 확인, candidate metadata 검증, plan 삭제, metadata 원자 교체, 최종 검증
+- `coverage-members`: pinned `HEAD`의 특정 bounded candidate만 펼치는 read-only 조사 명령
+- `finalize`: Git lineage와 plan resolution 확인, candidate metadata 검증, plan 삭제, metadata 원자 교체, 최종 검증
 - `record`: 저수준 호환 명령. 정상 스킬 run은 `finalize` 사용
 - `validate_project_context.py`: 현재 on-disk 최종 상태 검증
 
@@ -99,8 +103,10 @@ helper의 managed path override는 허용하지 않는다. 실패를 우회해 m
 - 필요한 page만 source 근거에 맞게 생성·갱신됨
 - generated 홈/area index가 current
 - unmapped change가 모두 해소됨
+- repository coverage candidate가 모두 해소됨
+- foreign-history context 또는 미검토 local-only context 혼합이 없음
 - `_plan.md`가 없음
-- metadata schema, Git 기준점, source map, page hash, 전체 content hash가 current
+- metadata schema, Git 기준점, source map, page·area index hash, 전체 content hash가 current
 - top-level agent marker가 current
 - 최종 validator exit 0
 

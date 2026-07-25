@@ -42,9 +42,14 @@ from project_context_agents import (  # noqa: E402
     marked_section as marked_agent_section,
 )
 from project_context_contract import (  # noqa: E402
+    COVERAGE_VERSION,
     GENERATOR,
     GENERATOR_VERSION,
     SCHEMA_VERSION,
+)
+from project_context_coverage import (  # noqa: E402
+    coverage_candidate_map,
+    coverage_candidates_at_commit,
 )
 from project_context_markdown import (  # noqa: E402
     is_external_link_target as is_external_target,
@@ -163,6 +168,42 @@ def collect_doc_sources(root: Path, docs: list[str]) -> dict[str, list[str]]:
             sources.append(rel)
         source_map[doc] = sources
     return source_map
+
+
+def backlog_source_paths(root: Path, primary_doc: str) -> list[str]:
+    primary_path = root / primary_doc
+    if primary_path.is_symlink() or not primary_path.is_file():
+        return []
+    markdown = primary_path.read_text(encoding="utf-8", errors="replace")
+    heading = re.search(r"(?m)^##\s+문서화\s+백로그\s*$", markdown)
+    if not heading:
+        return []
+    next_heading = re.search(r"(?m)^##\s+", markdown[heading.end() :])
+    end = heading.end() + next_heading.start() if next_heading else len(markdown)
+    section = markdown[heading.end() : end]
+    sources: list[str] = []
+    for line in section.splitlines():
+        if not re.search(r"(?:사유|reason)\s*:\s*\S", line, re.IGNORECASE):
+            continue
+        for link in iter_relative_links(line):
+            rel = repo_relative_link_path(primary_doc, link)
+            if rel is not None and not is_context_doc_rel(rel) and rel not in sources:
+                sources.append(rel)
+    return sources
+
+
+def collect_evidence_sources(root: Path, docs: list[str]) -> set[str]:
+    sources: set[str] = set()
+    for doc in docs:
+        path = root / doc
+        if path.is_symlink() or not path.is_file():
+            continue
+        markdown = path.read_text(encoding="utf-8", errors="replace")
+        for link in iter_relative_links(extract_evidence_section(markdown)):
+            rel = repo_relative_link_path(doc, link)
+            if rel is not None and not is_context_doc_rel(rel):
+                sources.add(rel)
+    return sources
 
 
 def read_json(path: Path) -> tuple[dict | None, str | None]:
@@ -508,6 +549,13 @@ def validate_metadata(
             errors.append(
                 f"{DEFAULT_METADATA}: reviewed_commit must be between source_commit and HEAD"
             )
+    if resolved_source_commit and not git_commit_is_ancestor(
+        root, resolved_source_commit, "HEAD"
+    ):
+        errors.append(
+            f"{DEFAULT_METADATA}: source_commit is not an ancestor of HEAD; "
+            "context belongs to another Git history"
+        )
 
     primary_path = root / primary_doc
     if resolved_source_commit and primary_path.is_file() and not primary_path.is_symlink():
@@ -582,6 +630,25 @@ def validate_metadata(
             f"{DEFAULT_METADATA}: doc_hashes do not match current context pages"
         )
 
+    index_hashes = metadata.get("index_hashes")
+    if not isinstance(index_hashes, dict) or not all(
+        isinstance(index, str)
+        and isinstance(content_hash, str)
+        and re.fullmatch(r"[0-9a-f]{64}", content_hash)
+        for index, content_hash in index_hashes.items()
+    ):
+        errors.append(
+            f"{DEFAULT_METADATA}: index_hashes must map area index paths to SHA-256 hashes"
+        )
+    elif sorted(index_hashes) != sorted(expected_indexes):
+        errors.append(
+            f"{DEFAULT_METADATA}: index_hashes keys must match current area indexes"
+        )
+    elif index_hashes != page_content_hashes(root, expected_indexes):
+        errors.append(
+            f"{DEFAULT_METADATA}: index_hashes do not match current area indexes"
+        )
+
     unmapped_resolutions = metadata.get("unmapped_resolutions")
     if not isinstance(unmapped_resolutions, list):
         errors.append(f"{DEFAULT_METADATA}: unmapped_resolutions must be a list")
@@ -609,6 +676,108 @@ def validate_metadata(
                 )
                 continue
             seen_resolution_paths.add(path)
+
+    coverage_version = metadata.get("coverage_version")
+    if coverage_version != COVERAGE_VERSION:
+        errors.append(
+            f"{DEFAULT_METADATA}: coverage_version must be {COVERAGE_VERSION}; "
+            "run project-context coverage review"
+        )
+    coverage_resolutions = metadata.get("coverage_resolutions")
+    normalized_coverage: list[dict[str, str]] = []
+    if not isinstance(coverage_resolutions, list):
+        errors.append(f"{DEFAULT_METADATA}: coverage_resolutions must be a list")
+    else:
+        seen_coverage_ids: set[str] = set()
+        for entry in coverage_resolutions:
+            if not isinstance(entry, dict):
+                errors.append(
+                    f"{DEFAULT_METADATA}: each coverage resolution must be an object"
+                )
+                continue
+            candidate_id = entry.get("id")
+            fingerprint = entry.get("fingerprint")
+            resolution = entry.get("resolution")
+            reason = entry.get("reason")
+            if (
+                not isinstance(candidate_id, str)
+                or not candidate_id
+                or candidate_id in seen_coverage_ids
+                or not isinstance(fingerprint, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+                or resolution not in {"documented", "backlog", "ignored"}
+                or not isinstance(reason, str)
+                or len(reason) > 240
+                or "\n" in reason
+                or "\r" in reason
+                or (resolution in {"backlog", "ignored"} and not reason.strip())
+                or HOST_ABSOLUTE_PATH_RE.search(reason)
+                or SECRET_ASSIGNMENT_RE.search(reason)
+            ):
+                errors.append(
+                    f"{DEFAULT_METADATA}: invalid coverage resolution entry"
+                )
+                continue
+            seen_coverage_ids.add(candidate_id)
+            normalized_coverage.append(
+                {
+                    "id": candidate_id,
+                    "fingerprint": fingerprint,
+                    "resolution": resolution,
+                    "reason": reason.strip(),
+                }
+            )
+        if [entry["id"] for entry in normalized_coverage] != sorted(
+            entry["id"] for entry in normalized_coverage
+        ):
+            errors.append(
+                f"{DEFAULT_METADATA}: coverage_resolutions must be sorted by id"
+            )
+
+    if resolved_reviewed_commit and coverage_version == COVERAGE_VERSION:
+        try:
+            coverage_candidates = coverage_candidates_at_commit(
+                root, resolved_reviewed_commit
+            )
+        except ValueError as error:
+            errors.append(f"{DEFAULT_METADATA}: {error}")
+        else:
+            members_by_id = coverage_candidate_map(coverage_candidates)
+            fingerprints_by_id = {
+                candidate["id"]: candidate["fingerprint"]
+                for candidate in coverage_candidates
+            }
+            recorded_ids = {entry["id"] for entry in normalized_coverage}
+            expected_ids = set(members_by_id)
+            if recorded_ids != expected_ids:
+                errors.append(
+                    f"{DEFAULT_METADATA}: coverage candidate set does not match "
+                    "reviewed_commit inventory"
+                )
+            evidence_sources = collect_evidence_sources(root, expected_pages)
+            backlog_sources = set(backlog_source_paths(root, primary_doc))
+            for entry in normalized_coverage:
+                members = members_by_id.get(entry["id"])
+                if members is None:
+                    continue
+                if entry["fingerprint"] != fingerprints_by_id[entry["id"]]:
+                    errors.append(
+                        f"{DEFAULT_METADATA}: coverage candidate membership does not "
+                        f"match reviewed_commit: {entry['id']}"
+                    )
+                    continue
+                if entry["resolution"] == "documented":
+                    if not members & evidence_sources:
+                        errors.append(
+                            f"{DEFAULT_METADATA}: documented coverage lacks source "
+                            f"evidence: {entry['id']}"
+                        )
+                elif entry["resolution"] == "backlog":
+                    if not members & backlog_sources:
+                        errors.append(
+                            f"{DEFAULT_METADATA}: backlog coverage lacks home backlog "
+                            f"evidence: {entry['id']}"
+                        )
 
     return errors, warnings
 

@@ -15,6 +15,10 @@
 - 기존 docs, runbook, ADR
 - plan의 affected, 1-hop candidate, unmapped 파일
 
+init에서는 plan의 repository coverage candidate를 모두 검토한다. 표시된 sample은 방향을 잡는 용도이며 candidate 전체를 검토했다는 증거가 아니다. 고정한 tree의 `git ls-tree`, candidate root, entrypoint, 주요 호출·상태·테스트를 확인하고 각 candidate를 `documented`, `backlog`, `ignored`로 해소한다. candidate가 64개를 넘으면 helper는 가장 깊은 공통 directory의 sibling부터 결정적으로 병합하며, 더 가까운 경계에서 줄일 수 없을 때만 상위 경계로 올라간다. `group-*`는 `coverage-members`로 해당 candidate만 펼쳐 member 범위를 확인한다. inventory에서 제외된 private-key, credential, secret directory·복합 secret filename은 직접 열지 않는다.
+
+coverage bucket 이름을 그대로 concept 이름으로 복사하지 않는다. concept taxonomy는 파일 배치가 아니라 실제 소유권, workflow, domain 경계에서 도출한다.
+
 init에서는 고정한 `HEAD`까지의 최근 `git log`, 선별적 `git show`와 `git blame`으로 핵심 workflow의 이유를 확인한다. 커밋 메시지만 근거로 쓰지 않는다. 기존 문서와 source가 충돌하면 committed `HEAD` source를 우선하고 확인되지 않은 내용은 `확인 필요`로 표시한다.
 
 큰 repo에서 병렬 read-only 조사가 유용하면 좁은 area 단위로 나눈다. 최종 문장과 source 근거는 메인 agent가 직접 검증한다.
