@@ -7,7 +7,7 @@ description: Read existing or explicitly create, refresh, and validate source-gr
 
 ## 목적
 
-저장소의 구조, 주요 흐름, 변경 위험, 검증 방법을 source-grounded 장기 위키로 유지한다. 진입점은 `docs/project-context.md`다. `init`과 `update`에서는 실행 시작 시 고정한 `HEAD`의 committed source가 문서보다 우선한다. helper는 고정한 Git tree 전체를 결정적인 coverage candidate로 나눠 큰 영역 누락을 막는다. candidate는 전 파일을 문서에 나열하거나 모두 읽었다고 주장하는 장치가 아니다.
+저장소의 구조, 주요 흐름, 변경 위험, 검증 방법을 source-grounded 장기 위키로 유지한다. 진입점은 `docs/project-context.md`다. `init`과 `update`에서는 실행 시작 시 고정한 `HEAD`의 committed source가 문서보다 우선한다. helper는 고정한 Git tree 전체를 결정적인 coverage candidate로 나눠 큰 영역 누락을 막고, Spring 저장소에서는 별도 domain candidate로 업무 경계의 독립 문서화를 확인한다. candidate는 전 파일을 문서에 나열하거나 모두 읽었다고 주장하는 장치가 아니다.
 
 이 스킬은 외부 문서화 서비스나 코드 인덱서를 설치·설정·호출하지 않는다. 저장소 지침에 지정된 코드 탐색 도구만 사용한다.
 
@@ -67,6 +67,7 @@ plan의 `project_profile.id`가 `spring`이면 계획 해석과 source 조사 �
 - source link는 홈의 `source_commit`에 해당하는 Git tree에 존재해야 한다.
 - source와 연결되지 않은 변경은 문서화, 홈 backlog, 이유 있는 ignore 중 하나로 해소한다.
 - 모든 repository coverage candidate는 `## 근거` source가 있는 documented, 홈 backlog 근거가 있는 backlog, 구체적 이유가 있는 ignored 중 하나로 plan에서 해소한다.
+- Spring domain candidate는 후보별 전용 concept, 홈 backlog 근거, 구체적 ignore 중 하나로 해소한다. 하나의 concept로 여러 후보를 완료 처리하지 않는다.
 - page·area index hash, source map, generated index는 현재 파일과 일치해야 한다.
 - warning은 보고 대상이다. error 또는 non-zero exit는 완료 실패다.
 
@@ -90,11 +91,12 @@ plan의 `project_profile.id`가 `spring`이면 계획 해석과 source 조사 �
 
 ## 도우미 계약
 
-- `plan`: source 변경→영향 page, 변경 page→semantic 1-hop 후보, unmapped 변경, deterministic repository coverage, local-only context drift, 구조 오류를 출력
+- `plan`: source 변경→영향 page, 변경 page→semantic 1-hop 후보, unmapped 변경, deterministic repository coverage, Spring domain inventory, local-only context drift, 구조 오류를 출력
 - `write-plan`: coverage·drift resolution을 포함한 managed `_plan.md` 생성
 - `migrate`: 기본 read-only; `--apply`일 때만 schema v2로 이동하며 기존 local drift는 plan 검토를 요구
 - `sync-index`: 전체 tree를 읽고 누락 area index와 stale marker만 갱신
 - `coverage-members`: pinned `HEAD`의 특정 bounded candidate만 펼치는 read-only 조사 명령
+- `domain-members`: pinned `HEAD`의 특정 Spring domain candidate만 펼치는 read-only 조사 명령
 - `finalize`: Git lineage와 plan resolution 확인, candidate metadata 검증, plan 삭제, metadata 원자 교체, 최종 검증
 - `record`: 저수준 호환 명령. 정상 스킬 run은 `finalize` 사용
 - `validate_project_context.py`: 현재 on-disk 최종 상태 검증
@@ -107,6 +109,7 @@ helper의 managed path override는 허용하지 않는다. 실패를 우회해 m
 - generated 홈/area index가 current
 - unmapped change가 모두 해소됨
 - repository coverage candidate가 모두 해소됨
+- Spring domain candidate가 모두 해소됨
 - foreign-history context 또는 미검토 local-only context 혼합이 없음
 - `_plan.md`가 없음
 - metadata schema, Git 기준점, source map, page·area index hash, 전체 content hash가 current

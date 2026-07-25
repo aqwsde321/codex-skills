@@ -21,6 +21,8 @@ coverage bucket 이름을 그대로 concept 이름으로 복사하지 않는다.
 
 plan의 `project_profile.id`가 `spring`이면 [Spring 조사 지침](spring.md)을 적용한다. profile은 committed build·source·configuration 경로에서 만든 조사 힌트이며 문서 taxonomy가 아니다.
 
+Spring init에서는 plan의 domain candidate도 모두 검토한다. sample로 방향을 잡고 필요한 후보만 `domain-members`로 펼쳐 Controller·entity·service·외부 연동 member를 확인한다. 서로 다른 실제 업무 경계는 각각 전용 concept로 작성한다. 초기 12개 soft cap을 이유로 합치지 않는다. 경로 heuristic이 같은 업무를 잘못 나눴거나 기술 경계를 업무 도메인처럼 잡았다면 source 근거를 확인한 뒤 backlog 또는 구체적 ignore로 명시한다.
+
 init에서는 고정한 `HEAD`까지의 최근 `git log`, 선별적 `git show`와 `git blame`으로 핵심 workflow의 이유를 확인한다. 커밋 메시지만 근거로 쓰지 않는다. 기존 문서와 source가 충돌하면 committed `HEAD` source를 우선하고 확인되지 않은 내용은 `확인 필요`로 표시한다.
 
 큰 repo에서 병렬 read-only 조사가 유용하면 좁은 area 단위로 나눈다. 최종 문장과 source 근거는 메인 agent가 직접 검증한다.

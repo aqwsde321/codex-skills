@@ -6,6 +6,7 @@ from pathlib import Path
 
 from project_context_contract import (
     COVERAGE_VERSION,
+    DOMAIN_INVENTORY_VERSION,
     GENERATOR,
     GENERATOR_VERSION,
     SCHEMA_VERSION,
@@ -13,6 +14,11 @@ from project_context_contract import (
 from project_context_coverage import (
     coverage_candidates_at_commit,
     public_coverage_candidates,
+)
+from project_context_domain import (
+    public_domain_candidates,
+    spring_domain_candidates_at_commit,
+    summarize_domain_candidates,
 )
 from project_context_graph import (
     collect_semantic_relationships,
@@ -22,15 +28,21 @@ from project_context_index import wiki_inventory
 from project_context_metadata import (
     _backlog_source_paths,
     _metadata_coverage_resolutions,
+    _metadata_domain_resolutions,
     _resolve_coverage_entries,
+    _resolve_domain_entries,
     collect_evidence_sources,
+    collect_evidence_sources_by_page,
     coverage_resolutions_for_plan,
+    domain_resolutions_for_plan,
     metadata_coverage_is_in_history,
 )
 from project_context_profile import detect_project_profile
 from project_context_repository import (
     COVERAGE_END_MARKER,
     COVERAGE_START_MARKER,
+    DOMAIN_END_MARKER,
+    DOMAIN_START_MARKER,
     DEFAULT_TEMP_PLAN,
     LEGACY_PLAN_SENTINELS,
     LOCAL_CONTEXT_END_MARKER,
@@ -97,6 +109,7 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
     docs = discover_docs(root, doc_rel)
     inventory = wiki_inventory(docs, doc_rel)
     pages = list(inventory["pages"])
+    concepts = list(inventory["concepts"])
     indexes = list(inventory["indexes"])
     drift_pages = sorted(set(pages) | set(inventory["flat_pages"]))
     source_map = collect_doc_sources(root, pages)
@@ -144,6 +157,89 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
             )
         except ValueError:
             coverage_review_required = True
+    domain_candidates_full = spring_domain_candidates_at_commit(
+        root, full_head, project_profile
+    )
+    domain_candidates = summarize_domain_candidates(domain_candidates_full)
+    domain_resolutions = domain_resolutions_for_plan(
+        root,
+        domain_candidates_full,
+        concepts,
+        persisted_coverage_metadata,
+    )
+    persisted_domains = _metadata_domain_resolutions(
+        persisted_coverage_metadata
+    )
+    raw_domain_resolutions = (
+        persisted_coverage_metadata.get("domain_resolutions")
+        if isinstance(persisted_coverage_metadata, dict)
+        else None
+    )
+    domain_fields_declared = bool(
+        persisted_coverage_metadata
+        and (
+            "domain_inventory_version" in persisted_coverage_metadata
+            or "domain_resolutions" in persisted_coverage_metadata
+        )
+    )
+    domain_metadata_invalid = domain_fields_declared and (
+        not isinstance(raw_domain_resolutions, list)
+        or len(persisted_domains) != len(raw_domain_resolutions)
+    )
+    current_domain_ids = {
+        candidate["id"] for candidate in domain_candidates_full
+    }
+    retired_domain_candidates = [
+        {
+            "id": entry["id"],
+            "fingerprint": entry["fingerprint"],
+        }
+        for entry in persisted_domains
+        if entry["id"] not in current_domain_ids
+    ]
+    domain_resolutions.extend(
+        {
+            "id": entry["id"],
+            "fingerprint": entry["fingerprint"],
+            "resolution": "pending",
+            "concept_path": "",
+            "reason": "",
+        }
+        for entry in retired_domain_candidates
+    )
+    domain_resolutions.sort(key=lambda entry: entry["id"])
+    domain_inventory_applicable = bool(
+        (project_profile and project_profile.get("id") == "spring")
+        or (
+            persisted_coverage_metadata and domain_fields_declared
+        )
+    )
+    domain_review_required = domain_inventory_applicable and (
+        not persisted_coverage_metadata
+        or persisted_coverage_metadata.get("domain_inventory_version")
+        != DOMAIN_INVENTORY_VERSION
+        or domain_metadata_invalid
+        or {
+            entry["id"]: entry["fingerprint"]
+            for entry in persisted_domains
+        }
+        != {
+            candidate["id"]: candidate["fingerprint"]
+            for candidate in domain_candidates_full
+        }
+        or any(entry["resolution"] == "pending" for entry in domain_resolutions)
+    )
+    if not domain_review_required and domain_inventory_applicable:
+        try:
+            _resolve_domain_entries(
+                domain_candidates_full,
+                persisted_domains,
+                collect_evidence_sources_by_page(root, concepts),
+                _backlog_source_paths(root),
+                require_exact_entries=True,
+            )
+        except ValueError:
+            domain_review_required = True
     local_only_context_drift = local_context_drift_paths(
         root,
         docs,
@@ -273,7 +369,6 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
         source_change_paths,
         doc_rel,
     )
-    concepts = list(inventory["concepts"])
     semantic_relationships = collect_semantic_relationships(root, concepts)
     review_seed_pages = sorted(
         (set(affected_docs) | set(changed_context_pages)) & set(concepts)
@@ -304,6 +399,8 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
         recommended_action = "review-unmapped-changes"
     elif local_only_context_drift:
         recommended_action = "review-local-only-context-drift"
+    elif domain_review_required:
+        recommended_action = "review-domain-completeness"
     elif coverage_review_required:
         recommended_action = "review-repository-coverage"
     elif generated_context_doc_changes:
@@ -317,6 +414,8 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
     required_actions = [recommended_action]
     if coverage_review_required and "review-repository-coverage" not in required_actions:
         required_actions.append("review-repository-coverage")
+    if domain_review_required and "review-domain-completeness" not in required_actions:
+        required_actions.append("review-domain-completeness")
     if (
         local_only_context_drift
         and "review-local-only-context-drift" not in required_actions
@@ -363,6 +462,12 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
         "coverage_candidates": coverage_candidates,
         "coverage_resolutions": coverage_resolutions,
         "coverage_review_required": coverage_review_required,
+        "domain_inventory_version": DOMAIN_INVENTORY_VERSION,
+        "domain_candidates": domain_candidates,
+        "domain_resolutions": domain_resolutions,
+        "retired_domain_candidates": retired_domain_candidates,
+        "domain_metadata_invalid": domain_metadata_invalid,
+        "domain_review_required": domain_review_required,
         "local_only_context_drift": local_only_context_drift,
         "changed_context_pages": changed_context_pages,
         "changed_context_indexes": changed_context_indexes,
@@ -460,6 +565,33 @@ def render_coverage_resolution_block(entries: list[dict]) -> list[str]:
     ]
 
 
+def render_domain_resolution_block(entries: list[dict]) -> list[str]:
+    compact_entries = [
+        json.dumps(
+            entry,
+            ensure_ascii=True,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        for entry in entries
+    ]
+    payload = [
+        "[",
+        *(
+            f"{entry}{',' if index + 1 < len(compact_entries) else ''}"
+            for index, entry in enumerate(compact_entries)
+        ),
+        "]",
+    ]
+    return [
+        DOMAIN_START_MARKER,
+        "```json",
+        *payload,
+        "```",
+        DOMAIN_END_MARKER,
+    ]
+
+
 def render_local_context_resolution_block(paths: list[str]) -> list[str]:
     entries = [
         {"path": path, "resolution": "pending", "reason": ""}
@@ -547,6 +679,61 @@ def parse_coverage_resolutions(markdown: str) -> list[dict[str, str]]:
                 "id": candidate_id,
                 "fingerprint": fingerprint,
                 "resolution": resolution,
+                "reason": reason.strip(),
+            }
+        )
+    return resolutions
+
+
+def parse_domain_resolutions(markdown: str) -> list[dict[str, str]]:
+    value = _parse_json_resolution_block(
+        markdown,
+        DOMAIN_START_MARKER,
+        DOMAIN_END_MARKER,
+        "Spring domain",
+    )
+    resolutions: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+    for entry in value:
+        if not isinstance(entry, dict):
+            raise ValueError("each Spring domain resolution must be an object")
+        candidate_id = entry.get("id")
+        fingerprint = entry.get("fingerprint")
+        resolution = entry.get("resolution")
+        concept_path = entry.get("concept_path")
+        reason = entry.get("reason")
+        if not all(
+            isinstance(item, str)
+            for item in (
+                candidate_id,
+                fingerprint,
+                resolution,
+                concept_path,
+                reason,
+            )
+        ):
+            raise ValueError(
+                "Spring domain resolution fields must be strings"
+            )
+        if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+            raise ValueError(
+                f"Spring domain resolution fingerprint is invalid: {candidate_id}"
+            )
+        if not candidate_id or candidate_id in seen_ids:
+            raise ValueError(
+                "Spring domain resolution ids must be non-empty and unique"
+            )
+        if resolution not in {"pending", "concept", "backlog", "ignored"}:
+            raise ValueError(
+                f"invalid Spring domain resolution for {candidate_id}: {resolution}"
+            )
+        seen_ids.add(candidate_id)
+        resolutions.append(
+            {
+                "id": candidate_id,
+                "fingerprint": fingerprint,
+                "resolution": resolution,
+                "concept_path": concept_path.strip(),
                 "reason": reason.strip(),
             }
         )
@@ -645,6 +832,79 @@ def resolve_coverage_candidates(
     )
 
 
+def resolve_domain_candidates(
+    root: Path,
+    current_plan: dict,
+    plan_markdown: str | None,
+) -> list[dict[str, str]]:
+    commit = current_plan.get("current_head")
+    if not isinstance(commit, str) or not commit:
+        raise ValueError("Spring domain review requires a pinned current HEAD")
+    if current_plan.get("domain_review_required") and plan_markdown is None:
+        raise ValueError(
+            "Spring domain completeness review requires the temporary plan"
+        )
+    candidates = spring_domain_candidates_at_commit(
+        root, commit, current_plan.get("project_profile")
+    )
+    entries = (
+        parse_domain_resolutions(plan_markdown)
+        if plan_markdown is not None
+        else current_plan.get("domain_resolutions", [])
+    )
+    if not isinstance(entries, list):
+        entries = []
+    retired = current_plan.get("retired_domain_candidates", [])
+    if not isinstance(retired, list):
+        retired = []
+    retired_fingerprints = {
+        entry.get("id"): entry.get("fingerprint")
+        for entry in retired
+        if isinstance(entry, dict)
+    }
+    entries_by_id = {
+        entry.get("id"): entry for entry in entries if isinstance(entry, dict)
+    }
+    for candidate_id, fingerprint in retired_fingerprints.items():
+        entry = entries_by_id.get(candidate_id)
+        if (
+            not isinstance(candidate_id, str)
+            or not candidate_id
+            or entry is None
+            or entry.get("fingerprint") != fingerprint
+            or entry.get("resolution") != "ignored"
+            or entry.get("concept_path", "").strip()
+            or not entry.get("reason", "").strip()
+        ):
+            raise ValueError(
+                "retired Spring domain candidate must be explicitly ignored with "
+                f"a reason: {candidate_id}"
+            )
+    current_ids = {candidate["id"] for candidate in candidates}
+    current_entries = [
+        entry for entry in entries if entry.get("id") in current_ids
+    ]
+    extra = sorted(
+        set(entries_by_id) - current_ids - set(retired_fingerprints)
+    )
+    if extra:
+        raise ValueError(
+            "domain resolutions contain unknown candidates: " + ", ".join(extra)
+        )
+    concepts = [
+        page
+        for page in current_plan.get("pages", [])
+        if page != current_plan.get("primary_doc")
+    ]
+    return _resolve_domain_entries(
+        candidates,
+        current_entries,
+        collect_evidence_sources_by_page(root, concepts),
+        _backlog_source_paths(root),
+        require_exact_entries=True,
+    )
+
+
 def coverage_candidate_details(
     root: Path,
     source_commit: str,
@@ -662,6 +922,29 @@ def coverage_candidate_details(
     return {
         "source_commit": pinned_source_commit,
         **public_coverage_candidates([candidate])[0],
+        "member_paths": list(candidate["member_paths"]),
+    }
+
+
+def domain_candidate_details(
+    root: Path,
+    source_commit: str,
+    candidate_id: str,
+) -> dict:
+    pinned_source_commit = require_pinned_head(root, source_commit)
+    matches = [
+        candidate
+        for candidate in spring_domain_candidates_at_commit(
+            root, pinned_source_commit
+        )
+        if candidate["id"] == candidate_id
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"unknown Spring domain candidate: {candidate_id}")
+    candidate = matches[0]
+    return {
+        "source_commit": pinned_source_commit,
+        **public_domain_candidates([candidate])[0],
         "member_paths": list(candidate["member_paths"]),
     }
 
@@ -780,6 +1063,8 @@ def format_plan(plan: dict) -> str:
         f"- required_actions: {', '.join(action for action in required_actions if action)}",
         f"- migration_required: {str(bool(plan.get('migration_required'))).lower()}",
         f"- coverage_review_required: {str(bool(plan.get('coverage_review_required'))).lower()}",
+        f"- domain_review_required: {str(bool(plan.get('domain_review_required'))).lower()}",
+        f"- domain_metadata_invalid: {str(bool(plan.get('domain_metadata_invalid'))).lower()}",
         f"- context_lineage_conflict: {safe_json_dumps(plan.get('context_lineage_conflict')) if plan.get('context_lineage_conflict') else '(none)'}",
         f"- missing_last_update_warning: {plan.get('missing_last_update_warning') or '(none)'}",
         f"- soft_diff_budget_warning: {plan.get('soft_diff_budget_warning') or '(none)'}",
@@ -847,6 +1132,11 @@ def format_plan(plan: dict) -> str:
             )
             or ["- (none)"]
         ),
+        "",
+        "## Spring 도메인 후보",
+        f"- current: {len(plan.get('domain_candidates', []))}",
+        f"- retired: {len(plan.get('retired_domain_candidates', []))}",
+        "- 상세 member는 domain-members로 필요한 후보만 펼친다.",
         "",
         "## 로컬 전용 컨텍스트 드리프트",
         *(
@@ -937,6 +1227,8 @@ def format_temp_plan(plan: dict) -> str:
         f"- required_actions: {', '.join(action for action in required_actions if action)}",
         f"- migration_required: {str(bool(plan.get('migration_required'))).lower()}",
         f"- coverage_review_required: {str(bool(plan.get('coverage_review_required'))).lower()}",
+        f"- domain_review_required: {str(bool(plan.get('domain_review_required'))).lower()}",
+        f"- domain_metadata_invalid: {str(bool(plan.get('domain_metadata_invalid'))).lower()}",
         f"- context_lineage_conflict: {safe_json_dumps(plan.get('context_lineage_conflict')) if plan.get('context_lineage_conflict') else '(none)'}",
         f"- missing_last_update_warning: {plan.get('missing_last_update_warning') or '(none)'}",
         f"- soft_diff_budget_warning: {plan.get('soft_diff_budget_warning') or '(none)'}",
@@ -1066,6 +1358,32 @@ def format_temp_plan(plan: dict) -> str:
             "",
             *render_coverage_resolution_block(
                 plan.get("coverage_resolutions", [])
+            ),
+        ]
+    )
+
+    lines.extend(["", "## Spring 도메인 후보", ""])
+    domain_candidates = plan.get("domain_candidates", [])
+    lines.append(f"- current: {len(domain_candidates)}")
+    lines.append(
+        f"- retired: {len(plan.get('retired_domain_candidates', []))}"
+    )
+    lines.append(
+        "- 후보 이름은 아래 resolution block, 전체 member는 domain-members로 확인한다."
+    )
+    lines.extend(
+        [
+            "",
+            "## Spring 도메인 완전성 처리",
+            "",
+            "각 후보는 concept, backlog, ignored 중 하나로 끝낸다. "
+            "concept는 다른 후보와 공유하지 않는 concept_path와 그 문서의 후보 source 근거가 필요하다. "
+            "backlog는 홈 링크와 사유, ignored는 구체적 사유가 필요하다.",
+            "retired 후보는 ignored와 제거를 승인하는 구체적 사유가 필요하다.",
+            "초기 concept 12개 soft cap은 이 후보의 독립 concept 생성을 제한하지 않는다.",
+            "",
+            *render_domain_resolution_block(
+                plan.get("domain_resolutions", [])
             ),
         ]
     )

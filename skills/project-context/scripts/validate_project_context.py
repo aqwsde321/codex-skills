@@ -43,6 +43,7 @@ from project_context_agents import (  # noqa: E402
 )
 from project_context_contract import (  # noqa: E402
     COVERAGE_VERSION,
+    DOMAIN_INVENTORY_VERSION,
     GENERATOR,
     GENERATOR_VERSION,
     SCHEMA_VERSION,
@@ -50,6 +51,10 @@ from project_context_contract import (  # noqa: E402
 from project_context_coverage import (  # noqa: E402
     coverage_candidate_map,
     coverage_candidates_at_commit,
+)
+from project_context_domain import (  # noqa: E402
+    domain_candidate_map,
+    spring_domain_candidates_at_commit,
 )
 from project_context_markdown import (  # noqa: E402
     is_external_link_target as is_external_target,
@@ -204,6 +209,15 @@ def collect_evidence_sources(root: Path, docs: list[str]) -> set[str]:
             if rel is not None and not is_context_doc_rel(rel):
                 sources.add(rel)
     return sources
+
+
+def collect_evidence_sources_by_page(
+    root: Path, docs: list[str]
+) -> dict[str, set[str]]:
+    return {
+        doc: collect_evidence_sources(root, [doc])
+        for doc in docs
+    }
 
 
 def read_json(path: Path) -> tuple[dict | None, str | None]:
@@ -777,6 +791,133 @@ def validate_metadata(
                         errors.append(
                             f"{DEFAULT_METADATA}: backlog coverage lacks home backlog "
                             f"evidence: {entry['id']}"
+                        )
+
+    domain_version = metadata.get("domain_inventory_version")
+    if domain_version != DOMAIN_INVENTORY_VERSION:
+        errors.append(
+            f"{DEFAULT_METADATA}: domain_inventory_version must be "
+            f"{DOMAIN_INVENTORY_VERSION}; run Spring domain completeness review"
+        )
+    domain_resolutions = metadata.get("domain_resolutions")
+    normalized_domains: list[dict[str, str]] = []
+    if not isinstance(domain_resolutions, list):
+        errors.append(f"{DEFAULT_METADATA}: domain_resolutions must be a list")
+    else:
+        seen_domain_ids: set[str] = set()
+        seen_concepts: set[str] = set()
+        for entry in domain_resolutions:
+            if not isinstance(entry, dict):
+                errors.append(
+                    f"{DEFAULT_METADATA}: each domain resolution must be an object"
+                )
+                continue
+            candidate_id = entry.get("id")
+            fingerprint = entry.get("fingerprint")
+            resolution = entry.get("resolution")
+            concept_path = entry.get("concept_path")
+            reason = entry.get("reason")
+            normalized_concept_path = (
+                concept_path.strip() if isinstance(concept_path, str) else ""
+            )
+            if (
+                not isinstance(candidate_id, str)
+                or not candidate_id
+                or candidate_id in seen_domain_ids
+                or not isinstance(fingerprint, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+                or resolution not in {"concept", "backlog", "ignored"}
+                or not isinstance(concept_path, str)
+                or not isinstance(reason, str)
+                or len(reason) > 240
+                or "\n" in reason
+                or "\r" in reason
+                or (
+                    resolution == "concept"
+                    and (not normalized_concept_path or reason.strip())
+                )
+                or (resolution != "concept" and normalized_concept_path)
+                or (resolution in {"backlog", "ignored"} and not reason.strip())
+                or HOST_ABSOLUTE_PATH_RE.search(concept_path)
+                or HOST_ABSOLUTE_PATH_RE.search(reason)
+                or SECRET_ASSIGNMENT_RE.search(reason)
+            ):
+                errors.append(
+                    f"{DEFAULT_METADATA}: invalid domain resolution entry"
+                )
+                continue
+            if (
+                resolution == "concept"
+                and normalized_concept_path in seen_concepts
+            ):
+                errors.append(
+                    f"{DEFAULT_METADATA}: one concept page may resolve only one "
+                    f"Spring domain candidate: {normalized_concept_path}"
+                )
+                continue
+            seen_domain_ids.add(candidate_id)
+            if resolution == "concept":
+                seen_concepts.add(normalized_concept_path)
+            normalized_domains.append(
+                {
+                    "id": candidate_id,
+                    "fingerprint": fingerprint,
+                    "resolution": resolution,
+                    "concept_path": normalized_concept_path,
+                    "reason": reason.strip(),
+                }
+            )
+        if [entry["id"] for entry in normalized_domains] != sorted(
+            entry["id"] for entry in normalized_domains
+        ):
+            errors.append(
+                f"{DEFAULT_METADATA}: domain_resolutions must be sorted by id"
+            )
+
+    if resolved_reviewed_commit and domain_version == DOMAIN_INVENTORY_VERSION:
+        try:
+            domain_candidates = spring_domain_candidates_at_commit(
+                root, resolved_reviewed_commit
+            )
+        except ValueError as error:
+            errors.append(f"{DEFAULT_METADATA}: {error}")
+        else:
+            members_by_id = domain_candidate_map(domain_candidates)
+            fingerprints_by_id = {
+                candidate["id"]: candidate["fingerprint"]
+                for candidate in domain_candidates
+            }
+            if {entry["id"] for entry in normalized_domains} != set(members_by_id):
+                errors.append(
+                    f"{DEFAULT_METADATA}: Spring domain candidate set does not match "
+                    "reviewed_commit inventory"
+                )
+            concepts = list(inventory["concepts"])
+            evidence_by_page = collect_evidence_sources_by_page(root, concepts)
+            backlog_sources = set(backlog_source_paths(root, primary_doc))
+            for entry in normalized_domains:
+                members = members_by_id.get(entry["id"])
+                if members is None:
+                    continue
+                if entry["fingerprint"] != fingerprints_by_id[entry["id"]]:
+                    errors.append(
+                        f"{DEFAULT_METADATA}: Spring domain candidate membership does "
+                        f"not match reviewed_commit: {entry['id']}"
+                    )
+                    continue
+                if entry["resolution"] == "concept":
+                    if entry["concept_path"] not in concepts or not (
+                        members & evidence_by_page.get(entry["concept_path"], set())
+                    ):
+                        errors.append(
+                            f"{DEFAULT_METADATA}: Spring domain concept lacks dedicated "
+                            f"concept evidence: {entry['id']}"
+                        )
+                elif entry["resolution"] == "backlog":
+                    if not members & backlog_sources:
+                        errors.append(
+                            f"{DEFAULT_METADATA}: Spring domain backlog lacks home "
+                            f"backlog evidence: {entry['id']}"
                         )
 
     return errors, warnings

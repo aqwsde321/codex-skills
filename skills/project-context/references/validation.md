@@ -32,6 +32,7 @@ exit 0만 완료다. warning은 보고하지만 완료를 막지 않는다. erro
 - metadata `pages`, `indexes`, `doc_sources`, `doc_hashes`, `index_hashes`, `content_hash`가 현재 tree와 일치
 - unmapped resolution 구조와 reason 유효
 - coverage version과 `reviewed_commit` tree의 candidate ID·membership fingerprint가 일치하고 모든 resolution이 근거와 함께 해소됨
+- Spring domain inventory version과 `reviewed_commit` tree의 candidate ID·membership fingerprint가 일치하고 모든 후보가 전용 concept, backlog, ignored 중 하나로 해소됨
 - top-level agent marker가 하나이며 current
 
 ## 경고
@@ -47,6 +48,8 @@ semantic orphan warning은 링크 수를 강제하지 않는다. 링크만 있�
 source link 검증은 current worktree 파일 존재 여부가 아니라 홈 `source_commit` tree를 기준으로 한다. worktree에서 삭제·수정된 tracked source는 해당 tree 내용으로 유효하고, 그 이후 commit이나 untracked source에만 있는 파일을 가리키는 링크는 broken link다. plan의 `반영하지 않은 워크트리 소스`는 오류가 아니며 metadata 기준점에 포함되지 않는다.
 
 coverage 검증은 metadata의 `reviewed_commit` tree를 기준으로 candidate를 다시 만든다. `documented`는 candidate member source를 가리키는 홈·concept의 `## 근거`, `backlog`는 홈 backlog 한 항목의 candidate member source와 사유, `ignored`는 구체적 reason이 필요하다. 누락·중복·extra candidate, fingerprint 불일치, `pending`은 오류다.
+
+Spring domain 검증도 `reviewed_commit` tree에서 후보를 다시 만든다. `concept`는 실제 concept page와 후보 member `## 근거`가 필요하며 같은 page를 둘 이상의 후보가 공유할 수 없다. `backlog`는 홈 backlog의 후보 member 근거와 사유, `ignored`는 구체적 reason이 필요하다. 누락·extra·fingerprint 불일치·`pending`은 오류다.
 
 ## 최종 확정 실패 처리
 

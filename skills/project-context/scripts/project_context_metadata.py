@@ -6,11 +6,16 @@ from pathlib import Path
 
 from project_context_contract import (
     COVERAGE_VERSION,
+    DOMAIN_INVENTORY_VERSION,
     GENERATOR,
     GENERATOR_VERSION,
     SCHEMA_VERSION,
 )
 from project_context_coverage import coverage_candidate_map, coverage_candidates_at_commit
+from project_context_domain import (
+    domain_candidate_map,
+    spring_domain_candidates_at_commit,
+)
 from project_context_graph import page_content_hashes
 from project_context_index import wiki_document_counts, wiki_inventory
 from project_context_markdown import (
@@ -59,18 +64,26 @@ def _h2_section(markdown: str, heading_pattern: str) -> str:
     return markdown[heading.end() : end]
 
 
-def collect_evidence_sources(root: Path, pages: list[str]) -> set[str]:
-    sources: set[str] = set()
+def collect_evidence_sources_by_page(
+    root: Path, pages: list[str]
+) -> dict[str, set[str]]:
+    sources_by_page: dict[str, set[str]] = {}
     for page in pages:
         path = root / page
         if path.is_symlink() or not path.is_file():
             continue
+        sources: set[str] = set()
         section = _h2_section(read_text(path), "근거")
         for link in iter_relative_links(section):
             rel = repo_relative_link_path(page, link)
             if rel is not None and not is_generated_doc_path(rel):
                 sources.add(rel)
-    return sources
+        sources_by_page[page] = sources
+    return sources_by_page
+
+
+def collect_evidence_sources(root: Path, pages: list[str]) -> set[str]:
+    return set().union(*collect_evidence_sources_by_page(root, pages).values())
 
 
 def _backlog_source_paths(root: Path) -> list[str]:
@@ -121,6 +134,46 @@ def _metadata_coverage_resolutions(metadata: dict | None) -> list[dict[str, str]
                 "id": candidate_id,
                 "fingerprint": fingerprint,
                 "resolution": resolution,
+                "reason": reason.strip(),
+            }
+        )
+    return sorted(normalized, key=lambda entry: entry["id"])
+
+
+def _metadata_domain_resolutions(metadata: dict | None) -> list[dict[str, str]]:
+    if not isinstance(metadata, dict):
+        return []
+    entries = metadata.get("domain_resolutions")
+    if not isinstance(entries, list):
+        return []
+    normalized: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        candidate_id = entry.get("id")
+        fingerprint = entry.get("fingerprint")
+        resolution = entry.get("resolution")
+        concept_path = entry.get("concept_path")
+        reason = entry.get("reason")
+        if (
+            not isinstance(candidate_id, str)
+            or not candidate_id
+            or candidate_id in seen_ids
+            or not isinstance(fingerprint, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+            or resolution not in {"concept", "backlog", "ignored"}
+            or not isinstance(concept_path, str)
+            or not isinstance(reason, str)
+        ):
+            continue
+        seen_ids.add(candidate_id)
+        normalized.append(
+            {
+                "id": candidate_id,
+                "fingerprint": fingerprint,
+                "resolution": resolution,
+                "concept_path": concept_path.strip(),
                 "reason": reason.strip(),
             }
         )
@@ -293,6 +346,162 @@ def coverage_resolutions_for_plan(
     return resolutions
 
 
+def _resolve_domain_entries(
+    candidates: list[dict],
+    entries: list[dict[str, str]],
+    evidence_sources_by_page: dict[str, set[str]],
+    backlog_sources: list[str],
+    *,
+    require_exact_entries: bool,
+) -> list[dict[str, str]]:
+    members_by_id = domain_candidate_map(candidates)
+    fingerprints_by_id = {
+        candidate["id"]: candidate["fingerprint"] for candidate in candidates
+    }
+    by_id = {entry["id"]: dict(entry) for entry in entries}
+    candidate_ids = set(members_by_id)
+    extra = sorted(set(by_id) - candidate_ids)
+    if extra:
+        raise ValueError(
+            "domain resolutions contain unknown candidates: " + ", ".join(extra)
+        )
+    missing = sorted(candidate_ids - set(by_id))
+    if require_exact_entries and missing:
+        raise ValueError(
+            "domain resolutions are missing candidates: " + ", ".join(missing)
+        )
+
+    backlog_source_set = set(backlog_sources)
+    used_concepts: set[str] = set()
+    resolved: list[dict[str, str]] = []
+    for candidate_id in sorted(candidate_ids):
+        entry = by_id.get(
+            candidate_id,
+            {
+                "id": candidate_id,
+                "fingerprint": fingerprints_by_id[candidate_id],
+                "resolution": "pending",
+                "concept_path": "",
+                "reason": "",
+            },
+        )
+        members = members_by_id[candidate_id]
+        if entry.get("fingerprint") != fingerprints_by_id[candidate_id]:
+            raise ValueError(
+                f"Spring domain candidate membership changed and requires review: {candidate_id}"
+            )
+        resolution = entry.get("resolution")
+        concept_path = str(entry.get("concept_path", "")).strip()
+        reason = str(entry.get("reason", "")).strip()
+        if resolution == "concept":
+            if concept_path in used_concepts:
+                raise ValueError(
+                    "one concept page may resolve only one Spring domain candidate: "
+                    + concept_path
+                )
+            if not concept_path or not (
+                members & evidence_sources_by_page.get(concept_path, set())
+            ):
+                raise ValueError(
+                    "Spring domain concept must be a dedicated concept page with source evidence: "
+                    + candidate_id
+                )
+            used_concepts.add(concept_path)
+            resolved.append(
+                {
+                    "id": candidate_id,
+                    "fingerprint": fingerprints_by_id[candidate_id],
+                    "resolution": "concept",
+                    "concept_path": concept_path,
+                    "reason": "",
+                }
+            )
+            continue
+        if resolution == "backlog" and reason and members & backlog_source_set:
+            resolved.append(
+                {
+                    "id": candidate_id,
+                    "fingerprint": fingerprints_by_id[candidate_id],
+                    "resolution": "backlog",
+                    "concept_path": "",
+                    "reason": reason,
+                }
+            )
+            continue
+        if resolution == "ignored" and reason:
+            resolved.append(
+                {
+                    "id": candidate_id,
+                    "fingerprint": fingerprints_by_id[candidate_id],
+                    "resolution": "ignored",
+                    "concept_path": "",
+                    "reason": reason,
+                }
+            )
+            continue
+        raise ValueError(
+            "Spring domain candidate must have a dedicated concept page, be linked "
+            f"in backlog with a reason, or be ignored with a reason: {candidate_id}"
+        )
+    return resolved
+
+
+def domain_resolutions_for_plan(
+    root: Path,
+    candidates: list[dict],
+    concepts: list[str],
+    previous_metadata: dict | None,
+) -> list[dict[str, str]]:
+    previous_by_id = {
+        entry["id"]: entry
+        for entry in _metadata_domain_resolutions(previous_metadata)
+    }
+    evidence_by_page = collect_evidence_sources_by_page(root, concepts)
+    backlog_sources = set(_backlog_source_paths(root))
+    members_by_id = domain_candidate_map(candidates)
+    fingerprints_by_id = {
+        candidate["id"]: candidate["fingerprint"] for candidate in candidates
+    }
+    used_concepts: set[str] = set()
+    resolutions: list[dict[str, str]] = []
+    for candidate_id in sorted(members_by_id):
+        members = members_by_id[candidate_id]
+        previous = previous_by_id.get(candidate_id)
+        if previous and previous.get("fingerprint") != fingerprints_by_id[candidate_id]:
+            previous = None
+        previous_concept = previous.get("concept_path", "") if previous else ""
+        if (
+            previous
+            and previous["resolution"] == "concept"
+            and previous_concept not in used_concepts
+            and members & evidence_by_page.get(previous_concept, set())
+        ):
+            used_concepts.add(previous_concept)
+            resolutions.append(dict(previous))
+            continue
+        if (
+            previous
+            and previous["resolution"] == "backlog"
+            and previous["reason"]
+            and members & backlog_sources
+        ):
+            resolutions.append(dict(previous))
+            continue
+        if previous and previous["resolution"] == "ignored" and previous["reason"]:
+            resolutions.append(dict(previous))
+            continue
+        resolutions.append(
+            {
+                "id": candidate_id,
+                "fingerprint": fingerprints_by_id[candidate_id],
+                "resolution": "pending",
+                "concept_path": "",
+                "reason": "",
+            }
+        )
+    return resolutions
+
+
 def record_metadata(
     root: Path,
     doc_rel: str,
@@ -304,9 +513,11 @@ def record_metadata(
     write: bool = True,
     unmapped_resolutions: list[dict[str, str]] | None = None,
     coverage_resolutions: list[dict[str, str]] | None = None,
+    domain_resolutions: list[dict[str, str]] | None = None,
     local_context_resolutions: list[dict[str, str]] | None = None,
     reviewed_commit_override: str | None = None,
     allow_pending_coverage: bool = False,
+    allow_pending_domains: bool = False,
     writer=atomic_write_text,
 ) -> dict:
     require_expected_path("primary context document", doc_rel, DEFAULT_DOC)
@@ -322,6 +533,7 @@ def record_metadata(
     if inventory["errors"]:
         raise ValueError("\n".join(inventory["errors"]))
     pages = list(inventory["pages"])
+    concepts = list(inventory["concepts"])
     indexes = list(inventory["indexes"])
     document_counts = wiki_document_counts(doc_rel, pages, indexes)
     source_map = collect_doc_sources(root, pages)
@@ -428,6 +640,72 @@ def record_metadata(
             _backlog_source_paths(root),
             require_exact_entries=True,
         )
+    domain_candidates = spring_domain_candidates_at_commit(
+        root, target_reviewed_commit
+    )
+    domain_entries = (
+        domain_resolutions
+        if domain_resolutions is not None
+        else (
+            _metadata_domain_resolutions(previous_metadata)
+            if previous_coverage_is_valid
+            else []
+        )
+    )
+    previous_domain_field = previous_metadata.get("domain_resolutions")
+    if (
+        domain_candidates
+        and not allow_pending_domains
+        and domain_resolutions is None
+        and (
+            previous_metadata.get("domain_inventory_version")
+            != DOMAIN_INVENTORY_VERSION
+            or not previous_coverage_is_valid
+            or not isinstance(previous_domain_field, list)
+            or (bool(previous_domain_field) and not domain_entries)
+        )
+    ):
+        raise ValueError(
+            "Spring domain completeness review requires explicit plan resolutions"
+        )
+    if allow_pending_domains:
+        candidate_ids = {candidate["id"] for candidate in domain_candidates}
+        fingerprints = {
+            candidate["id"]: candidate["fingerprint"]
+            for candidate in domain_candidates
+        }
+        entry_ids = [
+            entry.get("id") for entry in domain_entries if isinstance(entry, dict)
+        ]
+        if (
+            len(entry_ids) != len(set(entry_ids))
+            or set(entry_ids) != candidate_ids
+            or any(
+                not isinstance(entry, dict)
+                or entry.get("fingerprint")
+                != fingerprints.get(entry.get("id"))
+                or entry.get("resolution")
+                not in {"pending", "concept", "backlog", "ignored"}
+                or not isinstance(entry.get("concept_path"), str)
+                or not isinstance(entry.get("reason"), str)
+                for entry in domain_entries
+            )
+        ):
+            raise ValueError(
+                "migration domain entries must exactly match the reviewed inventory"
+            )
+        resolved_domains = sorted(
+            (dict(entry) for entry in domain_entries),
+            key=lambda entry: entry["id"],
+        )
+    else:
+        resolved_domains = _resolve_domain_entries(
+            domain_candidates,
+            domain_entries,
+            collect_evidence_sources_by_page(root, concepts),
+            _backlog_source_paths(root),
+            require_exact_entries=True,
+        )
     docs_unchanged = docs_unchanged_for_recording(
         root,
         previous_metadata,
@@ -505,6 +783,8 @@ def record_metadata(
         "unmapped_resolutions": resolutions,
         "coverage_version": COVERAGE_VERSION,
         "coverage_resolutions": resolved_coverage,
+        "domain_inventory_version": DOMAIN_INVENTORY_VERSION,
+        "domain_resolutions": resolved_domains,
         "content_hash": content_hash,
     }
     previous_updated_at = previous_metadata.get("updated_at")
@@ -584,6 +864,8 @@ def record_metadata(
         "unmapped_resolutions": resolutions,
         "coverage_version": COVERAGE_VERSION,
         "coverage_resolutions": resolved_coverage,
+        "domain_inventory_version": DOMAIN_INVENTORY_VERSION,
+        "domain_resolutions": resolved_domains,
         "content_hash": content_hash,
     }
     if not write:

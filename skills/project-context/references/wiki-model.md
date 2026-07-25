@@ -15,7 +15,7 @@ docs/project-context/
 
 area 이름은 architecture, workflow, domain 같은 고정 enum이 아니다. 저장소의 실제 소유권과 탐색 경계를 따른다. concept가 없는 area와 index는 만들지 않는다.
 
-초기 생성은 concept 최대 12개를 soft cap으로 삼고 최소 개수는 강제하지 않는다. 이후 실제 개념이 생길 때 확장한다. page 수 자체보다 중복, semantic orphan, 근거 없는 얇은 page를 경계한다.
+초기 생성은 concept 최대 12개를 soft cap으로 삼고 최소 개수는 강제하지 않는다. 이후 실제 개념이 생길 때 확장한다. 단, Spring domain inventory가 찾아낸 서로 다른 업무 경계를 독립 concept로 해소할 때는 이 cap을 적용하지 않는다. page 수 자체보다 중복, semantic orphan, 근거 없는 얇은 page를 경계한다.
 
 ## 저장소 커버리지
 
@@ -30,6 +30,18 @@ coverage candidate는 문서 taxonomy가 아니다. 여러 candidate를 하나�
 - `ignored`: 문서 범위 밖인 구체적 이유가 있음
 
 `pending`, 누락, 중복, 현재 Git tree와 다른 fingerprint의 candidate는 finalize 실패다. 최초 생성과 membership 변경은 `_plan.md` 없는 자동 확정을 허용하지 않는다. 이 gate는 directory 단위 대영역 누락을 줄이지만 semantic domain을 기계적으로 증명하지는 않는다. sample만 보지 말고 candidate root의 entrypoint, 소유권, 호출 흐름을 조사한다.
+
+## Spring 도메인 완전성
+
+Spring profile에서는 coverage와 별도로 committed Java/Kotlin production path에서 domain candidate를 만든다. feature package와 Controller·Service·Repository·entity type family를 기준으로 기술 layer를 가로질러 묶고, batch·외부 연동·보안 경계는 별도 후보로 유지한다. 후보는 경로 기반 조사 목록이며 업무 의미를 기계적으로 증명하지 않는다.
+
+각 후보는 다음 중 하나로 해소한다.
+
+- `concept`: 다른 후보와 공유하지 않는 concept page가 후보 member source를 `## 근거`로 사용함
+- `backlog`: 홈의 `## 문서화 백로그`가 후보 member source와 구체적 사유를 사용함
+- `ignored`: 업무 경계가 아닌 이유를 구체적으로 기록함
+
+`pending`, 누락, fingerprint 변경은 finalize 실패다. 기존 종합 page 하나가 여러 후보 source를 포함해도 후보별 독립 concept로 자동 인정하지 않는다. 실제로 하나의 도메인이라면 중복 concept를 만들지 말고 잘못 분리된 후보를 이유와 함께 `ignored` 처리한다.
 
 ## 홈
 
@@ -104,7 +116,8 @@ semantic graph는 concept 본문 링크만 사용한다. 홈·area index navigat
 - `doc_sources`, `doc_hashes`, `index_hashes`, `content_hash`
 - `unmapped_resolutions`
 - `coverage_version`, `coverage_resolutions`
+- `domain_inventory_version`, `domain_resolutions`
 
 `pages`는 홈과 concept, `indexes`는 area index다. `doc_sources`와 `doc_hashes` key는 `pages`와 정확히 같고 `index_hashes` key는 `indexes`와 정확히 같아야 한다. `source_commit`과 `reviewed_commit`은 mutable ref나 short SHA가 아닌 canonical full object ID다.
 
-coverage candidate와 resolution은 metadata의 `reviewed_commit` tree에 고정한다. 본문이 설명하는 기준점은 `source_commit`이며, no-op review로 본문을 바꾸지 않아도 coverage 검토 기준은 `reviewed_commit`까지 전진할 수 있다.
+coverage와 Spring domain candidate resolution은 metadata의 `reviewed_commit` tree에 고정한다. 본문이 설명하는 기준점은 `source_commit`이며, no-op review로 본문을 바꾸지 않아도 검토 기준은 `reviewed_commit`까지 전진할 수 있다.

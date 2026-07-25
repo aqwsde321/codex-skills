@@ -23,6 +23,7 @@ def load_script(name):
 
 project_context_agents = load_script("project_context_agents")
 project_context_coverage = load_script("project_context_coverage")
+project_context_domain = load_script("project_context_domain")
 project_context_index = load_script("project_context_index")
 project_context_profile = load_script("project_context_profile")
 project_context_update = load_script("project_context_update")
@@ -398,6 +399,23 @@ read_when: 실행 흐름 변경 또는 동작 검증
             encoding="utf-8",
         )
 
+    def replace_domain_resolutions(self, plan_path, transform):
+        markdown = plan_path.read_text(encoding="utf-8")
+        entries = project_context_update.parse_domain_resolutions(markdown)
+        transform(entries)
+        start = markdown.index(project_context_update.DOMAIN_START_MARKER)
+        end = (
+            markdown.index(project_context_update.DOMAIN_END_MARKER)
+            + len(project_context_update.DOMAIN_END_MARKER)
+        )
+        block = "\n".join(
+            project_context_update.render_domain_resolution_block(entries)
+        )
+        plan_path.write_text(
+            markdown[:start] + block + markdown[end:],
+            encoding="utf-8",
+        )
+
     def prepare_committed_stale_architecture_index(self):
         context = self.write_multi_context()
         project_context_update.sync_context_index(
@@ -463,6 +481,8 @@ read_when: 실행 흐름 변경 또는 동작 검증
                 "unmapped_resolutions",
                 "coverage_version",
                 "coverage_resolutions",
+                "domain_inventory_version",
+                "domain_resolutions",
                 "content_hash",
             },
         )
@@ -479,6 +499,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
             ),
         )
         self.assertEqual(metadata["unmapped_resolutions"], [])
+        self.assertEqual(metadata["domain_resolutions"], [])
 
     def test_validator_reports_home_concepts_and_indexes_separately(self):
         self.write_multi_context()
@@ -540,6 +561,556 @@ read_when: 실행 흐름 변경 또는 동작 검증
             validate_project_context.COVERAGE_VERSION,
             contract.COVERAGE_VERSION,
         )
+        self.assertEqual(
+            project_context_update.DOMAIN_INVENTORY_VERSION,
+            contract.DOMAIN_INVENTORY_VERSION,
+        )
+        self.assertEqual(
+            validate_project_context.DOMAIN_INVENTORY_VERSION,
+            contract.DOMAIN_INVENTORY_VERSION,
+        )
+
+    def test_spring_domain_inventory_groups_feature_and_layer_packages(self):
+        entrypoint = "src/main/java/com/example/ExampleApplication.java"
+        paths = [
+            entrypoint,
+            "src/main/java/com/example/platform/vendor/controller/VendorController.java",
+            "src/main/java/com/example/bos/controller/vendor/VendorAdminController.java",
+            "src/main/java/com/example/core/controller/VendorController.java",
+            "src/main/java/com/example/core/service/VendorService.java",
+            "src/main/java/com/example/core/repository/VendorRepository.java",
+            "src/main/java/com/example/core/entity/Vendor.java",
+            "src/main/java/com/example/bos/controller/inquiry/InquiryController.java",
+            "src/main/java/com/example/core/service/billing/BillingService.java",
+            "src/main/java/com/example/features/shipping/ShippingService.java",
+            "src/main/java/com/example/core/service/category/CategoryService.java",
+            "src/main/java/com/example/core/service/order/OrderService.java",
+            "src/main/java/com/example/core/service/OrderClaimService.java",
+            "src/main/java/com/example/core/service/external/sap/history/SapHistoryService.java",
+            "src/main/java/com/example/security/jwt/JwtFilter.java",
+            "src/main/java/com/example/controller/CustomerController.java",
+            "src/main/java/com/example/service/CustomerRegistrationService.java",
+            "src/main/java/com/example/repository/CustomerRepository.java",
+            "src/main/java/com/example/entity/Customer.java",
+            "src/main/java/com/example/service/CustomerReader.java",
+            "src/main/java/com/example/entity/BaseEntity.java",
+            "src/main/java/com/example/config/WebConfig.java",
+            "src/test/java/com/example/vendor/VendorControllerTest.java",
+        ]
+
+        first = project_context_domain.build_spring_domain_candidates(
+            paths, [entrypoint]
+        )
+        second = project_context_domain.build_spring_domain_candidates(
+            list(reversed(paths)), [entrypoint]
+        )
+
+        self.assertEqual(first, second)
+        self.assertEqual(
+            [candidate["id"] for candidate in first],
+            [
+                "spring-domain:business:billing",
+                "spring-domain:business:category",
+                "spring-domain:business:customer",
+                "spring-domain:business:inquiry",
+                "spring-domain:business:order",
+                "spring-domain:business:shipping",
+                "spring-domain:business:vendor",
+                "spring-domain:integration:sap",
+                "spring-domain:security:security",
+            ],
+        )
+        vendor = next(
+            candidate
+            for candidate in first
+            if candidate["id"] == "spring-domain:business:vendor"
+        )
+        self.assertEqual(vendor["file_count"], 6)
+        self.assertEqual(
+            set(vendor["member_paths"]),
+            {
+                "src/main/java/com/example/platform/vendor/controller/VendorController.java",
+                "src/main/java/com/example/bos/controller/vendor/VendorAdminController.java",
+                "src/main/java/com/example/core/controller/VendorController.java",
+                "src/main/java/com/example/core/service/VendorService.java",
+                "src/main/java/com/example/core/repository/VendorRepository.java",
+                "src/main/java/com/example/core/entity/Vendor.java",
+            },
+        )
+        order = next(
+            candidate
+            for candidate in first
+            if candidate["id"] == "spring-domain:business:order"
+        )
+        self.assertEqual(order["file_count"], 2)
+        customer = next(
+            candidate
+            for candidate in first
+            if candidate["id"] == "spring-domain:business:customer"
+        )
+        self.assertEqual(customer["file_count"], 5)
+
+    def test_spring_plan_requires_domain_completeness_review(self):
+        spring_paths = {
+            "build.gradle": "plugins { id 'org.springframework.boot' version '3.5.0' }\n",
+            "src/main/java/com/example/ExampleApplication.java": (
+                "package com.example;\n@SpringBootApplication class ExampleApplication {}\n"
+            ),
+            "src/main/java/com/example/vendor/VendorController.java": (
+                "package com.example.vendor;\n@RestController class VendorController {}\n"
+            ),
+            "src/main/java/com/example/inquiry/InquiryController.java": (
+                "package com.example.inquiry;\n@RestController class InquiryController {}\n"
+            ),
+        }
+        for rel_path, content in spring_paths.items():
+            path = self.root / rel_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        self.git("add", *spring_paths)
+        self.git("commit", "-m", "add spring domains")
+        context = self.write_context()
+        context.write_text(
+            context.read_text(encoding="utf-8").replace(
+                "- [Entrypoint](../app.py)",
+                "- [Vendor](../src/main/java/com/example/vendor/VendorController.java)\n"
+                "- [Entrypoint](../app.py)",
+            ),
+            encoding="utf-8",
+        )
+
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        self.assertTrue(plan["domain_review_required"])
+        self.assertIn("review-domain-completeness", plan["required_actions"])
+        self.assertEqual(
+            {entry["resolution"] for entry in plan["domain_resolutions"]},
+            {"pending"},
+        )
+        self.assertEqual(
+            {candidate["id"] for candidate in plan["domain_candidates"]},
+            {
+                "spring-domain:business:inquiry",
+                "spring-domain:business:vendor",
+            },
+        )
+
+    def test_domain_members_expands_only_requested_candidate(self):
+        spring_paths = {
+            "build.gradle": "plugins { id 'org.springframework.boot' version '3.5.0' }\n",
+            "src/main/java/com/example/ExampleApplication.java": (
+                "package com.example;\n@SpringBootApplication class ExampleApplication {}\n"
+            ),
+            "src/main/java/com/example/vendor/VendorController.java": (
+                "package com.example.vendor;\n@RestController class VendorController {}\n"
+            ),
+            "src/main/java/com/example/vendor/VendorService.java": (
+                "package com.example.vendor;\nclass VendorService {}\n"
+            ),
+            "src/main/java/com/example/inquiry/InquiryController.java": (
+                "package com.example.inquiry;\n@RestController class InquiryController {}\n"
+            ),
+        }
+        for rel_path, content in spring_paths.items():
+            path = self.root / rel_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        self.git("add", *spring_paths)
+        self.git("commit", "-m", "add Spring domain members")
+        source_commit = self.git("rev-parse", "HEAD")
+
+        completed = self.run_script(
+            "project_context_update.py",
+            "domain-members",
+            self.root,
+            "--source-commit",
+            source_commit,
+            "--candidate-id",
+            "spring-domain:business:vendor",
+            "--json",
+        )
+        details = json.loads(completed.stdout)
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(details["id"], "spring-domain:business:vendor")
+        self.assertEqual(
+            set(details["member_paths"]),
+            {
+                "src/main/java/com/example/vendor/VendorController.java",
+                "src/main/java/com/example/vendor/VendorService.java",
+            },
+        )
+
+    def test_domain_concept_resolution_requires_unique_concept_pages(self):
+        candidates = [
+            {
+                "id": "spring-domain:business:inquiry",
+                "fingerprint": "1" * 64,
+                "member_paths": ("src/InquiryController.java",),
+            },
+            {
+                "id": "spring-domain:business:vendor",
+                "fingerprint": "2" * 64,
+                "member_paths": ("src/VendorController.java",),
+            },
+        ]
+        entries = [
+            {
+                "id": candidate["id"],
+                "fingerprint": candidate["fingerprint"],
+                "resolution": "concept",
+                "concept_path": "docs/project-context/domains/combined.md",
+                "reason": "",
+            }
+            for candidate in candidates
+        ]
+
+        with self.assertRaisesRegex(ValueError, "one Spring domain candidate"):
+            project_context_update._resolve_domain_entries(
+                candidates,
+                entries,
+                {
+                    "docs/project-context/domains/combined.md": {
+                        "src/InquiryController.java",
+                        "src/VendorController.java",
+                    }
+                },
+                [],
+                require_exact_entries=True,
+            )
+
+    def test_spring_domain_finalize_requires_and_records_dedicated_concepts(self):
+        spring_paths = {
+            "build.gradle": "plugins { id 'org.springframework.boot' version '3.5.0' }\n",
+            "src/main/java/com/example/ExampleApplication.java": (
+                "package com.example;\n@SpringBootApplication class ExampleApplication {}\n"
+            ),
+            "src/main/java/com/example/vendor/VendorController.java": (
+                "package com.example.vendor;\n@RestController class VendorController {}\n"
+            ),
+            "src/main/java/com/example/inquiry/InquiryController.java": (
+                "package com.example.inquiry;\n@RestController class InquiryController {}\n"
+            ),
+        }
+        for rel_path, content in spring_paths.items():
+            path = self.root / rel_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        self.git("add", *spring_paths)
+        self.git("commit", "-m", "add spring domains")
+        source_commit = self.git("rev-parse", "HEAD")
+
+        context_dir = self.root / "docs/project-context/domains"
+        context_dir.mkdir(parents=True)
+        (self.root / "docs/project-context.md").write_text(
+            f"""---
+generated_by: project-context
+source_commit: {source_commit}
+updated_at: 2026-07-20T00:00:00.000Z
+mode: multi-page
+---
+
+# Project Context
+
+## 프로젝트 요약
+
+Spring 도메인 fixture다.
+
+## 변경 판단
+
+도메인별 전용 문서를 확인한다.
+
+<!-- project-context:index:start -->
+<!-- project-context:index:end -->
+
+## 근거
+
+- [README](../README.md)
+- [Python fixture](../app.py)
+- [Build](../build.gradle)
+- [Application](../src/main/java/com/example/ExampleApplication.java)
+""",
+            encoding="utf-8",
+        )
+        for slug, title in (("vendor", "Vendor"), ("inquiry", "Inquiry")):
+            (context_dir / f"{slug}.md").write_text(
+                f"""---
+type: domain
+title: {title}
+description: {title} 업무 경계와 요청 흐름
+read_when: {title} 기능이나 상태 흐름을 변경할 때
+---
+
+# {title}
+
+{title} 요청의 소유권과 변경 경계를 설명한다. 실패 시 입력을 거부하고 상태를 보존한다.
+
+## 근거
+
+- [{title} controller](../../../src/main/java/com/example/{slug}/{title}Controller.java)
+""",
+                encoding="utf-8",
+            )
+        project_context_agents.ensure_file(
+            self.root / "AGENTS.md", create_if_missing=True
+        )
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+        plan_path = project_context_update.write_temp_plan(
+            self.root, project_context_update.DEFAULT_TEMP_PLAN, plan
+        )
+        resolved_domain_entries = project_context_update.parse_domain_resolutions(
+            plan_path.read_text(encoding="utf-8")
+        )
+        for entry in resolved_domain_entries:
+            slug = entry["id"].rsplit(":", 1)[-1]
+            entry.update(
+                resolution="concept",
+                concept_path=f"docs/project-context/domains/{slug}.md",
+                reason="",
+            )
+        self.replace_domain_resolutions(
+            plan_path,
+            lambda entries: entries.__setitem__(slice(None), resolved_domain_entries),
+        )
+
+        def make_vendor_pending(entries):
+            vendor = next(entry for entry in entries if entry["id"].endswith(":vendor"))
+            vendor.update(resolution="pending", concept_path="", reason="")
+
+        self.replace_domain_resolutions(plan_path, make_vendor_pending)
+        with self.assertRaisesRegex(ValueError, "Spring domain candidate"):
+            project_context_update.finalize_context(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+                "init",
+                False,
+                None,
+                source_commit=source_commit,
+            )
+        self.assertTrue(plan_path.exists())
+
+        self.replace_domain_resolutions(
+            plan_path,
+            lambda entries: entries.__setitem__(slice(None), resolved_domain_entries),
+        )
+        result = project_context_update.finalize_context(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+            "init",
+            False,
+            None,
+            source_commit=source_commit,
+        )
+        metadata = json.loads(
+            (self.root / project_context_update.DEFAULT_METADATA).read_text(
+                encoding="utf-8"
+            )
+        )
+        code, messages, warnings = validate_project_context.validate(
+            self.root, validate_project_context.DEFAULT_DOC
+        )
+
+        self.assertTrue(result["finalized"])
+        self.assertFalse(plan_path.exists())
+        self.assertEqual(code, 0, (messages, warnings))
+        self.assertEqual(
+            {entry["concept_path"] for entry in metadata["domain_resolutions"]},
+            {
+                "docs/project-context/domains/inquiry.md",
+                "docs/project-context/domains/vendor.md",
+            },
+        )
+        self.assertFalse(
+            project_context_update.build_plan(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+            )["domain_review_required"]
+        )
+
+        docs_before_backfill = {
+            path: (self.root / path).read_bytes()
+            for path in project_context_update.discover_docs(
+                self.root, project_context_update.DEFAULT_DOC
+            )
+        }
+        metadata.pop("domain_inventory_version")
+        metadata.pop("domain_resolutions")
+        metadata["generator_version"] = "23"
+        metadata_path = self.root / project_context_update.DEFAULT_METADATA
+        metadata_path.write_text(
+            project_context_update.safe_json_dumps(metadata) + "\n",
+            encoding="utf-8",
+        )
+        backfill_plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+        self.assertFalse(backfill_plan["migration_required"])
+        self.assertTrue(backfill_plan["domain_review_required"])
+        self.assertEqual(
+            {entry["resolution"] for entry in backfill_plan["domain_resolutions"]},
+            {"pending"},
+        )
+        plan_path = project_context_update.write_temp_plan(
+            self.root,
+            project_context_update.DEFAULT_TEMP_PLAN,
+            backfill_plan,
+        )
+
+        def resolve_backfill(entries):
+            for entry in entries:
+                slug = entry["id"].rsplit(":", 1)[-1]
+                entry.update(
+                    resolution="concept",
+                    concept_path=f"docs/project-context/domains/{slug}.md",
+                    reason="",
+                )
+
+        self.replace_domain_resolutions(plan_path, resolve_backfill)
+        before_hash = project_context_update.docs_content_hash(
+            self.root,
+            project_context_update.discover_docs(
+                self.root, project_context_update.DEFAULT_DOC
+            ),
+        )
+        project_context_update.finalize_context(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+            "update",
+            True,
+            before_hash,
+            source_commit=source_commit,
+        )
+        backfilled = json.loads(metadata_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            docs_before_backfill,
+            {
+                path: (self.root / path).read_bytes()
+                for path in project_context_update.discover_docs(
+                    self.root, project_context_update.DEFAULT_DOC
+                )
+            },
+        )
+        self.assertEqual(
+            backfilled["domain_inventory_version"],
+            project_context_update.DOMAIN_INVENTORY_VERSION,
+        )
+
+    def test_removed_spring_domains_require_explicit_retirement(self):
+        self.write_context()
+        metadata = self.record()
+        retired = {
+            "id": "spring-domain:business:vendor",
+            "fingerprint": "a" * 64,
+            "resolution": "concept",
+            "concept_path": "docs/project-context/domains/vendor.md",
+            "reason": "",
+        }
+        metadata["domain_resolutions"] = [retired, {"bad": True}]
+        (self.root / project_context_update.DEFAULT_METADATA).write_text(
+            project_context_update.safe_json_dumps(metadata) + "\n",
+            encoding="utf-8",
+        )
+
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        self.assertTrue(plan["domain_review_required"])
+        self.assertTrue(plan["domain_metadata_invalid"])
+        self.assertEqual(
+            plan["retired_domain_candidates"],
+            [{"id": retired["id"], "fingerprint": retired["fingerprint"]}],
+        )
+        self.assertEqual(plan["domain_resolutions"][0]["resolution"], "pending")
+        markdown = project_context_update.format_temp_plan(plan)
+        entries = project_context_update.parse_domain_resolutions(markdown)
+        entries[0].update(
+            resolution="ignored",
+            reason="the pinned tree no longer contains this Spring domain",
+        )
+        start = markdown.index(project_context_update.DOMAIN_START_MARKER)
+        end = (
+            markdown.index(project_context_update.DOMAIN_END_MARKER)
+            + len(project_context_update.DOMAIN_END_MARKER)
+        )
+        reviewed_markdown = (
+            markdown[:start]
+            + "\n".join(
+                project_context_update.render_domain_resolution_block(entries)
+            )
+            + markdown[end:]
+        )
+
+        self.assertEqual(
+            project_context_update.resolve_domain_candidates(
+                self.root, plan, reviewed_markdown
+            ),
+            [],
+        )
+
+        metadata.pop("domain_resolutions")
+        (self.root / project_context_update.DEFAULT_METADATA).write_text(
+            project_context_update.safe_json_dumps(metadata) + "\n",
+            encoding="utf-8",
+        )
+        missing_field_plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+        self.assertTrue(missing_field_plan["domain_review_required"])
+        self.assertTrue(missing_field_plan["domain_metadata_invalid"])
+
+    def test_temp_plan_keeps_domain_inventory_compact(self):
+        candidates = [
+            {
+                "id": f"spring-domain:business:domain-{index:02d}",
+                "file_count": 20,
+                "sample_path": f"src/main/java/example/domain{index:02d}/Controller.java",
+            }
+            for index in range(64)
+        ]
+        resolutions = [
+            {
+                "id": candidate["id"],
+                "fingerprint": f"{index:064x}",
+                "resolution": "pending",
+                "concept_path": "",
+                "reason": "",
+            }
+            for index, candidate in enumerate(candidates)
+        ]
+
+        rendered = project_context_update.format_temp_plan(
+            {
+                "current_head": "f" * 40,
+                "domain_candidates": candidates,
+                "domain_resolutions": resolutions,
+                "domain_review_required": True,
+                "required_actions": ["review-domain-completeness"],
+            }
+        )
+
+        self.assertLess(len(rendered.encode("utf-8")), 20_000)
+        self.assertNotIn(candidates[0]["sample_path"], rendered)
+        self.assertIn("domain-members", rendered)
 
     def test_coverage_partition_is_order_independent_and_non_overlapping(self):
         paths = [
@@ -3795,6 +4366,36 @@ read_when: 주문 처리 동작을 변경할 때
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertIn("coverage review pending", completed.stdout)
+
+    def test_migrate_cli_reports_pending_spring_domain_next_action(self):
+        spring_paths = {
+            "build.gradle": "plugins { id 'org.springframework.boot' version '3.5.0' }\n",
+            "src/main/java/com/example/ExampleApplication.java": (
+                "package com.example;\n@SpringBootApplication class ExampleApplication {}\n"
+            ),
+            "src/main/java/com/example/vendor/VendorController.java": (
+                "package com.example.vendor;\n@RestController class VendorController {}\n"
+            ),
+        }
+        for rel_path, content in spring_paths.items():
+            path = self.root / rel_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        self.git("add", *spring_paths)
+        self.git("commit", "-m", "add Spring domain")
+        self.write_legacy_multi_context()
+
+        completed = self.run_script(
+            "project_context_update.py",
+            "migrate",
+            self.root,
+            "--apply",
+            "--mode",
+            "update",
+        )
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("Spring domain review pending", completed.stdout)
         self.assertIn("write-plan", completed.stdout)
         self.assertIn("finalize", completed.stdout)
         code, messages, warnings = validate_project_context.validate(

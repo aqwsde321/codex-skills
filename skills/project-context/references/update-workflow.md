@@ -41,6 +41,7 @@ managed project-context 문서나 `AGENTS.md`·`CLAUDE.md`가 Git ignore 대상�
 - `review-recent-history`: 유효한 이전 기준점이 없어 최근 history 확인
 - `reinitialize-diverged-context`: 다른 Git history의 기존 context를 보존한 채 명시적으로 재초기화
 - `review-repository-coverage`: 전체 tree coverage candidate를 documented, backlog, ignored 중 하나로 해소
+- `review-domain-completeness`: Spring domain candidate를 전용 concept, backlog, ignored 중 하나로 해소
 - `review-local-only-context-drift`: metadata 밖 ignored/untracked context page를 보존 대상으로 검토하거나 제거
 - `no-op`: 문서 본문 변경 없음
 
@@ -63,7 +64,7 @@ migration은 현재 worktree의 legacy project-context 문서를 입력으로 �
 
 migration 전 plan에 `review-local-only-context-drift`가 있으면 먼저 `write-plan`을 실행하고, 각 기존 page·index를 `reviewed`와 reason으로 확인하거나 실제로 제거한 뒤 apply한다. migration은 이 plan의 명시적 검토를 새 경로로 옮기고 plan을 삭제한다. 기존 hash와 다른 로컬 문서를 migration 자체가 자동 승인하지 않는다. drift가 없으면 plan 없이 apply할 수 있다.
 
-migration 결과의 `coverage_pending`이 true면 구조 이동은 성공했지만 완료 상태가 아니다. helper가 기록한 pending candidate를 새 plan에서 documented, backlog, ignored로 해소하고 finalize한 뒤 validator를 실행한다.
+migration 결과의 `coverage_pending` 또는 `domain_pending`이 true면 구조 이동은 성공했지만 완료 상태가 아니다. helper가 기록한 pending candidate를 새 plan에서 해소하고 finalize한 뒤 validator를 실행한다.
 
 ## 4. 임시 계획과 조사
 
@@ -93,6 +94,15 @@ python3 -B <skill-dir>/scripts/project_context_update.py coverage-members . \
 ```
 
 출력 member 전체를 확인하지 않고 sample 3개만으로 후보 전체를 검토했다고 판단하지 않는다.
+
+Spring plan의 `Spring 도메인 완전성 처리` JSON도 모든 ID와 fingerprint를 유지한다. 전용 concept를 작성하면 `resolution`을 `concept`, `concept_path`를 해당 page로 바꾼다. 하나의 concept path를 여러 후보에 쓰지 않는다. backlog·ignored는 coverage와 같은 근거·사유 규칙을 따른다. 필요한 후보만 펼친다.
+
+```bash
+python3 -B <skill-dir>/scripts/project_context_update.py domain-members . \
+  --source-commit "$PROJECT_CONTEXT_SOURCE_COMMIT" \
+  --candidate-id '<spring-domain-id>' \
+  --json
+```
 
 `로컬 컨텍스트 드리프트 처리`에는 metadata 밖이거나 이전 metadata hash가 없거나 달라진 ignored/untracked context page·area index마다 `reviewed`와 reason을 기록하거나 실제로 제거한다. update에서 새 concept를 추가하거나 local-only page·area index를 의도적으로 수정했다면 해당 경로를 reviewed로 표시한다. helper가 finalize 중 결정적으로 새로 생성한 index만 자동 승인하며, 기존 로컬 파일은 wiki에 자동 채택하지 않는다.
 
@@ -140,7 +150,7 @@ finalize 순서:
 2. pinned `HEAD`와 기존 context Git lineage 확인
 3. local-only context drift resolution 확인
 4. 전체 context tree에서 index preflight 후 동기화
-5. committed plan의 unmapped·repository coverage resolution 확인
+5. committed plan의 unmapped·repository coverage·Spring domain resolution 확인
 6. page/source/page·index hash metadata candidate 생성
 7. source link가 고정한 source commit tree에 존재하는지 포함해 candidate 전체 검증
 8. `_plan.md` 안전 삭제 후 metadata 원자 교체

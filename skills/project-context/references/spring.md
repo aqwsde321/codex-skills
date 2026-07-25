@@ -8,6 +8,15 @@ plan의 `project_profile.id`가 `spring`일 때만 읽는다. Spring 지식을 �
 - Controller, Service, Repository 같은 기술 layer를 그대로 concept taxonomy로 만들지 않는다. 실제 domain, request workflow, batch lifecycle, integration boundary를 canonical concept로 삼는다.
 - profile은 조사 후보이지 사실의 증거가 아니다. dependency와 경로만으로 기능이 활성화됐다고 단정하지 않고 설정·consumer·test를 함께 확인한다.
 - 자동 profile inventory는 configuration 내용을 열지 않고 경로만 기록한다. 문서 조사에서는 key 구조와 source consumer만 확인하며 secret, credential, token, 실제 private endpoint 값을 출력하거나 문서에 복사하지 않는다.
+- domain inventory는 고정한 tree의 production Java/Kotlin 경로만 사용한다. 최상위 feature package와 Controller·Service·Repository·entity type family를 기준으로 layer를 가로질러 묶고, test·generated·credential 경로는 읽지 않는다.
+
+## 도메인 후보 검토
+
+- `domain_candidates`는 업무 taxonomy 초안이다. directory coverage와 목적이 다르다.
+- `sample_paths`만으로 완료 판단하지 않는다. 필요한 후보는 `domain-members`로 펼쳐 진입점, 상태 모델, 주요 service와 repository 소유권을 확인한다.
+- 실제로 독립된 업무 경계면 후보별 concept를 만든다. 하나의 종합 문서로 여러 후보를 완료 처리하지 않는다.
+- package-by-layer 저장소에서도 같은 feature 이름의 Controller·entity·service가 한 후보로 합쳐졌는지 확인한다.
+- 경로 기반 heuristic이 하나의 업무를 잘못 분리하거나 기술 묶음을 후보로 만든 경우 억지 concept를 만들지 않는다. source 근거로 판단한 구체적 이유를 backlog 또는 ignored resolution에 남긴다.
 
 ## 조사 순서
 

@@ -39,6 +39,7 @@ from project_context_agents import (  # noqa: E402
 )
 from project_context_contract import (  # noqa: E402
     COVERAGE_VERSION,
+    DOMAIN_INVENTORY_VERSION,
     GENERATOR,
     GENERATOR_VERSION,
     SCHEMA_VERSION,
@@ -47,6 +48,9 @@ from project_context_coverage import (  # noqa: E402
     coverage_candidate_map,
     coverage_candidates_at_commit,
     public_coverage_candidates,
+)
+from project_context_domain import (  # noqa: E402
+    spring_domain_candidates_at_commit,
 )
 from project_context_markdown import (  # noqa: E402
     is_external_link_target as is_external_target,
@@ -59,8 +63,10 @@ from project_context_metadata import (  # noqa: E402
     _backlog_source_paths,
     _metadata_coverage_resolutions,
     _resolve_coverage_entries,
+    _resolve_domain_entries,
     collect_evidence_sources,
     coverage_resolutions_for_plan,
+    domain_resolutions_for_plan,
     metadata_coverage_is_in_history,
     record_metadata as _record_metadata,
 )
@@ -68,6 +74,7 @@ from project_context_plan import (  # noqa: E402
     _parse_json_resolution_block,
     build_plan,
     coverage_candidate_details,
+    domain_candidate_details,
     delete_temp_plan,
     format_block,
     format_changes,
@@ -78,12 +85,15 @@ from project_context_plan import (  # noqa: E402
     format_temp_plan,
     has_project_context_plan_sentinel,
     parse_coverage_resolutions,
+    parse_domain_resolutions,
     parse_local_context_resolutions,
     parse_unmapped_resolutions,
     render_coverage_resolution_block,
+    render_domain_resolution_block,
     render_local_context_resolution_block,
     render_unmapped_resolution_block,
     resolve_coverage_candidates,
+    resolve_domain_candidates,
     resolve_local_context_drift,
     resolve_unmapped_changes,
     write_temp_plan as _write_temp_plan,
@@ -98,6 +108,8 @@ from project_context_repository import (  # noqa: E402
     HIGH_SIGNAL_PREFIXES,
     COVERAGE_END_MARKER,
     COVERAGE_START_MARKER,
+    DOMAIN_END_MARKER,
+    DOMAIN_START_MARKER,
     LEGACY_PLAN_SENTINELS,
     LOCAL_CONTEXT_END_MARKER,
     LOCAL_CONTEXT_START_MARKER,
@@ -273,6 +285,18 @@ def apply_wiki_migration(root: Path, doc_rel: str, run_mode: str) -> dict:
                 else None
             ),
         )
+        migration_domains = domain_resolutions_for_plan(
+            root,
+            spring_domain_candidates_at_commit(root, migration_reviewed_commit),
+            list(migration_inventory["concepts"]),
+            (
+                previous_metadata
+                if metadata_coverage_is_in_history(
+                    root, previous_metadata, migration_reviewed_commit
+                )
+                else None
+            ),
+        )
         reviewed_reasons = {
             plan["moves"].get(entry["path"], entry["path"]): entry["reason"]
             for entry in preflight_local_resolutions
@@ -307,9 +331,11 @@ def apply_wiki_migration(root: Path, doc_rel: str, run_mode: str) -> dict:
             True,
             current_hash,
             coverage_resolutions=migration_coverage,
+            domain_resolutions=migration_domains,
             local_context_resolutions=migration_local_resolutions,
             reviewed_commit_override=migration_reviewed_commit,
             allow_pending_coverage=True,
+            allow_pending_domains=True,
         )
         plan_deleted = False
         if plan_bytes is not None:
@@ -329,6 +355,10 @@ def apply_wiki_migration(root: Path, doc_rel: str, run_mode: str) -> dict:
             entry["resolution"] == "pending"
             for entry in metadata.get("coverage_resolutions", [])
         ),
+        "domain_pending": any(
+            entry["resolution"] == "pending"
+            for entry in metadata.get("domain_resolutions", [])
+        ),
     }
 
 
@@ -347,9 +377,11 @@ def record_metadata(
     write: bool = True,
     unmapped_resolutions: list[dict[str, str]] | None = None,
     coverage_resolutions: list[dict[str, str]] | None = None,
+    domain_resolutions: list[dict[str, str]] | None = None,
     local_context_resolutions: list[dict[str, str]] | None = None,
     reviewed_commit_override: str | None = None,
     allow_pending_coverage: bool = False,
+    allow_pending_domains: bool = False,
 ) -> dict:
     return _record_metadata(
         root,
@@ -361,9 +393,11 @@ def record_metadata(
         write=write,
         unmapped_resolutions=unmapped_resolutions,
         coverage_resolutions=coverage_resolutions,
+        domain_resolutions=domain_resolutions,
         local_context_resolutions=local_context_resolutions,
         reviewed_commit_override=reviewed_commit_override,
         allow_pending_coverage=allow_pending_coverage,
+        allow_pending_domains=allow_pending_domains,
         writer=atomic_write_text,
     )
 
@@ -453,6 +487,9 @@ def finalize_context(
         coverage_resolutions = resolve_coverage_candidates(
             root, current_plan, plan_markdown
         )
+        domain_resolutions = resolve_domain_candidates(
+            root, current_plan, plan_markdown
+        )
         preview = record_metadata(
             root,
             doc_rel,
@@ -463,6 +500,7 @@ def finalize_context(
             write=False,
             unmapped_resolutions=resolutions,
             coverage_resolutions=coverage_resolutions,
+            domain_resolutions=domain_resolutions,
             local_context_resolutions=record_local_context_resolutions,
             reviewed_commit_override=pinned_source_commit,
         )
@@ -510,6 +548,7 @@ def finalize_context(
         "sync": sync_result,
         "unmapped_resolutions": resolutions,
         "coverage_resolutions": coverage_resolutions,
+        "domain_resolutions": domain_resolutions,
         "local_context_resolutions": record_local_context_resolutions,
         "document_counts": preview["document_counts"],
         "messages": final_messages,
@@ -519,13 +558,38 @@ def finalize_context(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Plan or record Codex-native project context updates.")
-    parser.add_argument("command", choices=["plan", "write-plan", "delete-plan", "migrate", "sync-index", "snapshot", "coverage-members", "record", "finalize"], help="plan prints update impact; write-plan creates a temporary docs plan; delete-plan removes the temporary plan safely; migrate plans or applies schema v2 hierarchy migration; sync-index refreshes deterministic wiki indexes; snapshot prints the current docs content hash; coverage-members expands one bounded coverage candidate; record writes metadata directly; finalize syncs indexes, validates a metadata candidate, removes the plan, and records atomically.")
+    parser.add_argument(
+        "command",
+        choices=[
+            "plan",
+            "write-plan",
+            "delete-plan",
+            "migrate",
+            "sync-index",
+            "snapshot",
+            "coverage-members",
+            "domain-members",
+            "record",
+            "finalize",
+        ],
+        help=(
+            "plan prints update impact; write-plan creates a temporary docs plan; "
+            "delete-plan removes the temporary plan safely; migrate plans or applies "
+            "schema v2 hierarchy migration; sync-index refreshes deterministic wiki "
+            "indexes; snapshot prints the current docs content hash; coverage-members "
+            "and domain-members expand one bounded candidate; record writes metadata "
+            "directly; finalize validates and records atomically."
+        ),
+    )
     parser.add_argument("repo_root", nargs="?", default=".", help="Repository root.")
     parser.add_argument("--mode", choices=["init", "update"], default="update", help="Project context run mode stored in metadata.")
     parser.add_argument("--if-changed", action="store_true", help="Preserve the documentation source commit when docs are unchanged while recording newly reviewed commits.")
     parser.add_argument("--before-hash", help="Docs content hash captured before the run. With --if-changed, metadata is skipped when it still matches.")
     parser.add_argument("--source-commit", help="Canonical full HEAD pinned before snapshot and plan. Required by finalize.")
-    parser.add_argument("--candidate-id", help="Repository coverage candidate ID. Required by coverage-members.")
+    parser.add_argument(
+        "--candidate-id",
+        help="Coverage or Spring domain candidate ID. Required by *-members commands.",
+    )
     parser.add_argument("--apply", action="store_true", help="Apply the migration. Without this flag, migrate is read-only.")
     parser.add_argument("--json", action="store_true", help="Print JSON output.")
     args = parser.parse_args()
@@ -557,6 +621,28 @@ def main() -> int:
             print(safe_json_dumps(details))
         else:
             print(f"coverage candidate: {details['id']}")
+            print(f"source commit: {details['source_commit']}")
+            for path in details["member_paths"]:
+                print(json.dumps(path, ensure_ascii=True))
+        return 0
+    if args.command == "domain-members":
+        if not args.source_commit or not args.candidate_id:
+            print(
+                "domain-members requires --source-commit and --candidate-id",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            details = domain_candidate_details(
+                root, args.source_commit, args.candidate_id
+            )
+        except ValueError as error:
+            print(str(error), file=sys.stderr)
+            return 1
+        if args.json:
+            print(safe_json_dumps(details))
+        else:
+            print(f"Spring domain candidate: {details['id']}")
             print(f"source commit: {details['source_commit']}")
             for path in details["member_paths"]:
                 print(json.dumps(path, ensure_ascii=True))
@@ -605,6 +691,20 @@ def main() -> int:
                         "coverage_resolutions": plan.get("coverage_resolutions", []),
                         "coverage_review_required": plan.get(
                             "coverage_review_required", False
+                        ),
+                        "domain_inventory_version": plan.get(
+                            "domain_inventory_version"
+                        ),
+                        "domain_candidates": plan.get("domain_candidates", []),
+                        "domain_resolutions": plan.get("domain_resolutions", []),
+                        "retired_domain_candidates": plan.get(
+                            "retired_domain_candidates", []
+                        ),
+                        "domain_review_required": plan.get(
+                            "domain_review_required", False
+                        ),
+                        "domain_metadata_invalid": plan.get(
+                            "domain_metadata_invalid", False
                         ),
                         "local_only_context_drift": plan.get(
                             "local_only_context_drift", []
@@ -665,6 +765,11 @@ def main() -> int:
                 print(
                     "coverage review pending: run write-plan, resolve every "
                     "repository coverage candidate, then finalize"
+                )
+            if result.get("domain_pending"):
+                print(
+                    "Spring domain review pending: run write-plan, resolve every "
+                    "Spring domain candidate, then finalize"
                 )
         else:
             print(f"wiki migration plan: schema {result.get('from_schema_version')} -> {SCHEMA_VERSION}")
