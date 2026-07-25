@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -10,7 +11,7 @@ from project_context_repository import git_show_many
 from project_context_safety import run_git_bytes
 
 
-PROFILE_VERSION = 2
+PROFILE_VERSION = 3
 MAX_REPORTED_PATHS = 32
 GIT_GREP_CHUNK_SIZE = 256
 NON_PRODUCTION_SOURCE_SEGMENTS = {
@@ -59,11 +60,12 @@ GRADLE_BOOT_STARTER_RE = re.compile(
     re.IGNORECASE,
 )
 GRADLE_PLUGIN_ALIAS_RE = re.compile(
-    r"\balias\s*[(]\s*libs[.]plugins[.]([A-Za-z0-9_.]+)\s*[)]"
+    r"(?<![A-Za-z0-9_.])alias\s*[(]\s*libs[.]plugins[.]([A-Za-z0-9_.]+)\s*[)]"
 )
 GRADLE_LIBRARY_ALIAS_RE = re.compile(
-    r"\blibs[.](?!plugins(?:[.]|\b)|bundles(?:[.]|\b)|versions(?:[.]|\b))"
-    r"([A-Za-z0-9_.]+)"
+    r"(?<![A-Za-z0-9_.])libs[.]"
+    r"(?!plugins(?:[.]|\b)|bundles(?:[.]|\b)|versions(?:[.]|\b))"
+    r"([A-Za-z0-9_.]+?)(?:[.]get\s*[(]\s*[)])?(?![A-Za-z0-9_.(])"
 )
 GRADLE_PROJECT_DEPENDENCY_RE = re.compile(
     r"(?<![A-Za-z0-9_.])project\s*[(]\s*(?:path\s*[:=]\s*)?"
@@ -284,10 +286,12 @@ def _catalog_plugin_id(value: object) -> str | None:
     return plugin_id
 
 
-def _without_toml_comment(line: str) -> str:
+def _scan_toml(value: str) -> tuple[str, int, int]:
     quote = ""
     escaped = False
-    for index, char in enumerate(line):
+    braces = 0
+    brackets = 0
+    for index, char in enumerate(value):
         if escaped:
             escaped = False
             continue
@@ -298,76 +302,239 @@ def _without_toml_comment(line: str) -> str:
             quote = "" if quote == char else char if not quote else quote
             continue
         if char == "#" and not quote:
-            return line[:index]
-    return line
-
-
-def _toml_collection_balance(value: str) -> tuple[int, int]:
-    quote = ""
-    escaped = False
-    braces = 0
-    brackets = 0
-    for char in value:
-        if escaped:
-            escaped = False
-            continue
-        if quote == '"' and char == "\\":
-            escaped = True
-            continue
-        if char in {'"', "'"}:
-            quote = "" if quote == char else char if not quote else quote
-            continue
+            return value[:index], braces, brackets
         if not quote:
             braces += (char == "{") - (char == "}")
             brackets += (char == "[") - (char == "]")
+            if braces < 0 or brackets < 0:
+                return value[: index + 1], -1, -1
+    return value, braces, brackets
+
+
+def _without_toml_comment(line: str) -> str:
+    return _scan_toml(line)[0]
+
+
+def _toml_collection_balance(value: str) -> tuple[int, int]:
+    _, braces, brackets = _scan_toml(value)
     return braces, brackets
 
 
 def _toml_string(value: str) -> str | None:
     value = value.strip()
-    if len(value) < 2 or value[0] not in {'"', "'"} or value[-1] != value[0]:
+    if not value:
         return None
-    inner = value[1:-1]
-    if value[0] == '"':
-        inner = re.sub(r"\\([\\\"])", r"\1", inner)
-    return inner
+    if value[0] == "'":
+        match = re.fullmatch(r"'(?P<inner>[^'\r\n]*)'", value)
+        return match.group("inner") if match else None
+    if value[0] != '"' or not re.fullmatch(
+        r'"(?:\\.|[^"\\\r\n])*"', value
+    ):
+        return None
+    index = 1
+    while index < len(value) - 1:
+        if value[index] != "\\":
+            index += 1
+            continue
+        escape = value[index + 1]
+        if escape in {'"', "\\", "b", "t", "n", "f", "r"}:
+            index += 2
+            continue
+        if escape == "u" and re.fullmatch(
+            r"[0-9A-Fa-f]{4}", value[index + 2 : index + 6]
+        ):
+            index += 6
+            continue
+        return None
+    try:
+        parsed = json.loads(value)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    return parsed if isinstance(parsed, str) else None
 
 
-def _toml_inline_field(value: str, field: str) -> str | None:
-    match = re.search(
-        rf"(?:^|[,{{])\s*{re.escape(field)}\s*=\s*"
-        rf"(?P<value>\"(?:\\.|[^\"])*\"|'[^']*')",
-        value,
-    )
-    return _toml_string(match.group("value")) if match else None
+def _toml_value_end(value: str, start: int) -> int | None:
+    if start >= len(value):
+        return None
+    if value[start] in {'"', "'"}:
+        quote = value[start]
+        index = start + 1
+        while index < len(value):
+            if quote == '"' and value[index] == "\\":
+                index += 2
+                continue
+            if value[index] == quote:
+                return index + 1
+            index += 1
+        return None
+    if value[start] in "[{":
+        pairs = {"[": "]", "{": "}"}
+        stack = [pairs[value[start]]]
+        quote = ""
+        index = start + 1
+        while index < len(value):
+            char = value[index]
+            if quote:
+                if quote == '"' and char == "\\":
+                    index += 2
+                    continue
+                if char == quote:
+                    quote = ""
+            elif char in {'"', "'"}:
+                quote = char
+            elif char in pairs:
+                stack.append(pairs[char])
+            elif char in "]}":
+                if not stack or char != stack.pop():
+                    return None
+                if not stack:
+                    return index + 1
+            index += 1
+        return None
+    match = re.match(r"[^\s,]+", value[start:])
+    return start + match.end() if match else None
 
 
-def _parse_conventional_version_catalog(
+def _toml_inline_table(value: str) -> dict[str, str] | None:
+    value = value.strip()
+    if not value.startswith("{") or not value.endswith("}"):
+        return None
+    body = value[1:-1]
+    fields = {}
+    index = 0
+    while True:
+        while index < len(body) and body[index].isspace():
+            index += 1
+        if index == len(body):
+            return fields
+        key_match = re.match(r"[A-Za-z0-9_.-]+", body[index:])
+        if key_match is None:
+            return None
+        key = key_match.group(0)
+        index += key_match.end()
+        while index < len(body) and body[index].isspace():
+            index += 1
+        if index == len(body) or body[index] != "=" or any(
+            key == previous
+            or key.startswith(previous + ".")
+            or previous.startswith(key + ".")
+            for previous in fields
+        ):
+            return None
+        index += 1
+        while index < len(body) and body[index].isspace():
+            index += 1
+        end = _toml_value_end(body, index)
+        if end is None:
+            return None
+        raw_value = body[index:end]
+        if raw_value.startswith("{") and _toml_inline_table(raw_value) is None:
+            return None
+        if raw_value.startswith("[") and not _toml_string_array(raw_value):
+            return None
+        if (
+            raw_value[0] not in "[{"
+            and _toml_string(raw_value) is None
+            and raw_value not in {"true", "false"}
+        ):
+            return None
+        fields[key] = raw_value
+        index = end
+        while index < len(body) and body[index].isspace():
+            index += 1
+        if index == len(body):
+            return fields
+        if body[index] != ",":
+            return None
+        index += 1
+        if not body[index:].strip():
+            return None
+
+
+def _toml_string_array(value: str) -> bool:
+    value = value.strip()
+    if not value.startswith("[") or not value.endswith("]"):
+        return False
+    body = value[1:-1]
+    index = 0
+    while True:
+        while index < len(body) and body[index].isspace():
+            index += 1
+        if index == len(body):
+            return True
+        end = _toml_value_end(body, index)
+        if end is None or _toml_string(body[index:end]) is None:
+            return False
+        index = end
+        while index < len(body) and body[index].isspace():
+            index += 1
+        if index == len(body):
+            return True
+        if body[index] != ",":
+            return False
+        index += 1
+
+
+def _toml_assignment(
+    value: str,
+) -> tuple[str, tuple[str, ...], str] | None:
+    raw_key, separator, raw_value = value.partition("=")
+    if not separator or not raw_value.strip():
+        return None
+    raw_key = raw_key.strip()
+    quoted = len(raw_key) >= 2 and raw_key[0] in {'"', "'"}
+    if quoted:
+        key = _toml_string(raw_key)
+        if key is None or not re.fullmatch(r"[A-Za-z0-9_.-]+", key):
+            return None
+        key_path = (key,)
+    else:
+        if not re.fullmatch(
+            r"[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+)*",
+            raw_key,
+        ):
+            return None
+        key = raw_key
+        key_path = tuple(raw_key.split("."))
+    return key, key_path, raw_value.strip()
+
+
+def _valid_catalog_value(section: str, value: str) -> bool:
+    string_value = _toml_string(value)
+    table_value = _toml_inline_table(value)
+    array_value = _toml_string_array(value)
+    if section == "versions":
+        return string_value is not None or bool(table_value)
+    if section == "bundles":
+        return array_value
+    return string_value is not None or bool(table_value) or array_value
+
+
+def _parse_version_catalog(
     text: str,
 ) -> tuple[dict[str, str], dict[str, str]]:
     aliases = {"plugins": {}, "libraries": {}}
     collisions = {"plugins": set(), "libraries": set()}
     section = ""
     statement = ""
+    seen_sections = set()
+    keys_by_section: dict[str, set[tuple[str, ...]]] = {}
 
-    def add_statement(kind: str, value: str) -> bool:
-        raw_alias, separator, raw_value = value.partition("=")
-        if not separator:
-            return False
-        alias = raw_alias.strip()
-        if len(alias) >= 2 and alias[0] in {'"', "'"} and alias[-1] == alias[0]:
-            alias = alias[1:-1]
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+", alias):
-            return False
+    def add_statement(kind: str, alias: str, raw_value: str) -> bool:
+        inline_table = _toml_inline_table(raw_value)
         if kind == "plugins":
-            plugin_id = _toml_inline_field(raw_value, "id")
+            if inline_table is None:
+                return False
+            plugin_id = _toml_string(inline_table.get("id", ""))
             parsed = _catalog_plugin_id({"id": plugin_id})
         else:
             parsed = _toml_string(raw_value)
             if parsed is None:
-                module = _toml_inline_field(raw_value, "module")
-                group = _toml_inline_field(raw_value, "group")
-                name = _toml_inline_field(raw_value, "name")
+                if inline_table is None:
+                    return False
+                module = _toml_string(inline_table.get("module", ""))
+                group = _toml_string(inline_table.get("group", ""))
+                name = _toml_string(inline_table.get("name", ""))
                 parsed = module or (f"{group}:{name}" if group and name else None)
             parsed = _catalog_coordinate(parsed)
         if parsed is None:
@@ -382,11 +549,27 @@ def _parse_conventional_version_catalog(
         aliases[kind][accessor] = parsed
         return True
 
+    def register_key(section_name: str, key_path: tuple[str, ...]) -> bool:
+        existing_paths = keys_by_section.setdefault(section_name, set())
+        if any(
+            key_path[: len(existing)] == existing
+            or existing[: len(key_path)] == key_path
+            for existing in existing_paths
+        ):
+            return False
+        existing_paths.add(key_path)
+        return True
+
     for raw_line in text.splitlines():
         line = _without_toml_comment(raw_line).strip()
         if not statement and re.fullmatch(r"\[[^][]+\]", line):
             section = line[1:-1].strip()
-            if section.startswith(("plugins.", "libraries.")):
+            if section in seen_sections:
+                return {}, {}
+            seen_sections.add(section)
+            if section.startswith(
+                ("versions.", "plugins.", "libraries.", "bundles.")
+            ):
                 return {}, {}
             continue
         if not line:
@@ -399,23 +582,23 @@ def _parse_conventional_version_catalog(
             return {}, {}
         if braces > 0 or brackets > 0:
             continue
+        assignment = _toml_assignment(statement)
+        if assignment is None:
+            return {}, {}
+        key, key_path, raw_value = assignment
+        if not register_key(section, key_path):
+            return {}, {}
         if section in aliases:
-            if not add_statement(section, statement):
+            if not add_statement(section, key, raw_value):
                 return {}, {}
-        else:
-            key, separator, value = statement.partition("=")
-            if not separator or not key.strip() or not value.strip():
-                return {}, {}
+        elif not _valid_catalog_value(section, raw_value):
+            return {}, {}
         statement = ""
     if statement:
         return {}, {}
     # ponytail: the deterministic parser accepts conventional catalog assignments;
     # revisit when multiline string aliases become part of supported Gradle catalogs.
     return aliases["plugins"], aliases["libraries"]
-
-
-def _parse_version_catalog(text: str) -> tuple[dict[str, str], dict[str, str]]:
-    return _parse_conventional_version_catalog(text)
 
 
 def _catalog_root(path: str) -> str | None:
@@ -452,11 +635,26 @@ def _expand_gradle_catalog_aliases(
         module = library_aliases.get(match.group(1))
         return f'"{module}"' if module else match.group(0)
 
-    expanded = GRADLE_PLUGIN_ALIAS_RE.sub(plugin_replacement, text)
-    return GRADLE_LIBRARY_ALIAS_RE.sub(library_replacement, expanded)
+    def replace_code_matches(value: str, pattern: re.Pattern, replacement) -> str:
+        masked = source_code_only(value, groovy_literals=True)
+        parts = []
+        cursor = 0
+        for match in pattern.finditer(masked):
+            parts.append(value[cursor : match.start()])
+            parts.append(replacement(match))
+            cursor = match.end()
+        parts.append(value[cursor:])
+        return "".join(parts)
+
+    expanded = replace_code_matches(text, GRADLE_PLUGIN_ALIAS_RE, plugin_replacement)
+    return replace_code_matches(
+        expanded,
+        GRADLE_LIBRARY_ALIAS_RE,
+        library_replacement,
+    )
 
 
-def source_code_only(text: str) -> str:
+def source_code_only(text: str, *, groovy_literals: bool = False) -> str:
     result = []
     state = "code"
     index = 0
@@ -464,6 +662,17 @@ def source_code_only(text: str) -> str:
 
     def mask(value: str) -> str:
         return "".join(char if char in "\r\n" else " " for char in value)
+
+    def has_slashy_end(position: int) -> bool:
+        position += 1
+        while position < len(text) and text[position] not in "\r\n":
+            if text[position] == "\\":
+                position += 2
+                continue
+            if text[position] == "/":
+                return True
+            position += 1
+        return False
 
     while index < len(text):
         pair = text[index : index + 2]
@@ -479,6 +688,14 @@ def source_code_only(text: str) -> str:
                 block_depth = 1
                 result.append("  ")
                 index += 2
+            elif groovy_literals and pair == "$/":
+                state = "dollar-slashy-string"
+                result.append("  ")
+                index += 2
+            elif groovy_literals and char == "/" and has_slashy_end(index):
+                state = "slashy-string"
+                result.append(" ")
+                index += 1
             elif triple == '\"\"\"':
                 state = "triple-string"
                 result.append("   ")
@@ -521,6 +738,23 @@ def source_code_only(text: str) -> str:
             else:
                 result.append(mask(char))
                 index += 1
+        elif state == "slashy-string":
+            if char == "\\" and index + 1 < len(text):
+                result.append(mask(text[index : index + 2]))
+                index += 2
+            else:
+                result.append(mask(char))
+                index += 1
+                if char == "/":
+                    state = "code"
+        elif state == "dollar-slashy-string":
+            if pair == "/$":
+                result.append("  ")
+                index += 2
+                state = "code"
+            else:
+                result.append(mask(char))
+                index += 1
         else:
             delimiter = '"' if state == "string" else "'"
             if char == "\\" and index + 1 < len(text):
@@ -531,8 +765,8 @@ def source_code_only(text: str) -> str:
                 index += 1
                 if char == delimiter:
                     state = "code"
-    # ponytail: this masks Java/Kotlin comments and literal forms, not full language grammar;
-    # revisit if a new contextual literal can place annotations in non-code text.
+    # ponytail: this masks Java/Kotlin literals plus common Gradle Groovy slashy forms,
+    # not each language's full grammar; extend only for a demonstrated false positive.
     return "".join(result)
 
 

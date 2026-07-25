@@ -75,6 +75,9 @@ BOUNDARY_CATEGORIES = {
     "jobs": "batch",
     "security": "security",
 }
+TECHNICAL_ROOT_SEGMENTS = (
+    frozenset(BOUNDARY_CATEGORIES) | SCOPE_SEGMENTS | LAYER_SEGMENTS
+)
 SKIPPED_KEYS = {
     "base",
     "common",
@@ -118,8 +121,53 @@ ENTRYPOINT_SUFFIXES = (
     "Handler",
     "Facade",
     "UseCase",
+    "Entity",
 )
 INTEGRATION_SUFFIXES = ("Connector", "Gateway", "Adapter", "Client")
+BOUNDARY_TYPE_SUFFIXES = {
+    "batch": (
+        "JobConfiguration",
+        "BatchConfiguration",
+        "StepConfiguration",
+        "JobConfig",
+        "BatchConfig",
+        "StepConfig",
+        "ItemProcessor",
+        "ItemReader",
+        "ItemWriter",
+        "Tasklet",
+    ),
+    "security": (
+        "AuthenticationProvider",
+        "AuthenticationConverter",
+        "AuthenticationManager",
+        "AuthorizationManager",
+        "SecurityConfigurer",
+        "SecurityConfiguration",
+        "SecurityConfig",
+        "Filter",
+    ),
+}
+HOSTED_NAMESPACE_SEGMENTS = {
+    "bitbucket",
+    "codeberg",
+    "gitee",
+    "github",
+    "gitlab",
+}
+PLAIN_TYPE_SKIPPED_SUFFIXES = (
+    "Application",
+    "Config",
+    "Configuration",
+    "Dto",
+    "Exception",
+    "Mapper",
+    "Properties",
+    "Request",
+    "Response",
+    "Util",
+    "Utils",
+)
 STRONG_LAYER_SEGMENTS = {
     "controller",
     "dao",
@@ -209,34 +257,44 @@ def _common_prefix(
     return tuple(prefix)
 
 
-def _entrypoint_key(stem: str, scope_prefixes: list[str]) -> str | None:
-    for suffix in ENTRYPOINT_SUFFIXES:
-        if stem.endswith(suffix) and len(stem) > len(suffix):
-            key = _normalize_segment(stem[: -len(suffix)])
-            for prefix in scope_prefixes:
-                if key.startswith(prefix + "-"):
-                    key = key[len(prefix) + 1 :]
-                    break
-            return key or None
-    return None
+def _namespace_length(package: tuple[str, ...]) -> int:
+    if package and _normalize_segment(package[0]) in TECHNICAL_ROOT_SEGMENTS:
+        return 0
+    if (
+        len(package) >= 3
+        and _normalize_segment(package[1]) in HOSTED_NAMESPACE_SEGMENTS
+    ):
+        return 3
+    return min(2, len(package))
 
 
-def _integration_key(stem: str, scope_prefixes: list[str]) -> str | None:
-    for suffix in INTEGRATION_SUFFIXES:
-        if stem.endswith(suffix) and len(stem) > len(suffix):
-            key = _normalize_segment(stem[: -len(suffix)])
-            for prefix in scope_prefixes:
-                if key.startswith(prefix + "-"):
-                    key = key[len(prefix) + 1 :]
-                    break
-            return key or None
-    return None
+def _library_package_bases(
+    packages: list[tuple[str, ...]],
+) -> dict[tuple[str, ...], tuple[str, ...]]:
+    packages_by_namespace: dict[tuple[str, ...], list[tuple[str, ...]]] = {}
+    bases: dict[tuple[str, ...], tuple[str, ...]] = {}
+    for package in packages:
+        namespace_length = _namespace_length(package)
+        if namespace_length == 0:
+            bases[package] = ()
+            continue
+        namespace = tuple(part.casefold() for part in package[:namespace_length])
+        packages_by_namespace.setdefault(namespace, []).append(package)
+    for namespace_packages in packages_by_namespace.values():
+        common = _common_prefix(namespace_packages, leave_one=False)
+        namespace_length = _namespace_length(namespace_packages[0])
+        base = (
+            common
+            if len(common) <= namespace_length
+            else _common_prefix(namespace_packages, leave_one=True)
+        )
+        for package in namespace_packages:
+            bases[package] = base
+    return bases
 
 
-def _entity_key(stem: str, scope_prefixes: list[str]) -> str | None:
-    key = _normalize_segment(stem)
-    if key.endswith("-entity"):
-        key = key[: -len("-entity")]
+def _scope_key(value: str, scope_prefixes: list[str]) -> str | None:
+    key = _normalize_segment(value)
     for prefix in scope_prefixes:
         if key.startswith(prefix + "-"):
             key = key[len(prefix) + 1 :]
@@ -244,8 +302,50 @@ def _entity_key(stem: str, scope_prefixes: list[str]) -> str | None:
     return key or None
 
 
+def _type_key(
+    stem: str, suffixes: tuple[str, ...], scope_prefixes: list[str]
+) -> str | None:
+    for suffix in suffixes:
+        if stem.endswith(suffix) and len(stem) > len(suffix):
+            return _scope_key(stem[: -len(suffix)], scope_prefixes)
+    return None
+
+
+def _entrypoint_key(stem: str, scope_prefixes: list[str]) -> str | None:
+    return _type_key(stem, ENTRYPOINT_SUFFIXES, scope_prefixes)
+
+
+def _integration_key(stem: str, scope_prefixes: list[str]) -> str | None:
+    return _type_key(stem, INTEGRATION_SUFFIXES, scope_prefixes)
+
+
+def _boundary_key(
+    stem: str, category: str, scope_prefixes: list[str]
+) -> str | None:
+    return _type_key(
+        stem,
+        BOUNDARY_TYPE_SUFFIXES.get(category, ()),
+        scope_prefixes,
+    )
+
+
+def _entity_key(stem: str, scope_prefixes: list[str]) -> str | None:
+    value = stem[: -len("Entity")] if stem.endswith("Entity") else stem
+    return _scope_key(value, scope_prefixes)
+
+
+def _plain_type_key(stem: str, scope_prefixes: list[str]) -> str | None:
+    if any(stem.endswith(suffix) for suffix in PLAIN_TYPE_SKIPPED_SUFFIXES):
+        return None
+    return _scope_key(stem, scope_prefixes)
+
+
 def _candidate_identity(
-    relative_package: tuple[str, ...], stem: str, *, allow_type_fallback: bool = True
+    relative_package: tuple[str, ...],
+    stem: str,
+    *,
+    allow_type_fallback: bool = True,
+    allow_plain_type_fallback: bool = False,
 ) -> tuple[str, str, str] | None:
     raw_normalized = [
         segment for part in relative_package if (segment := _normalize_segment(part))
@@ -272,13 +372,21 @@ def _candidate_identity(
     )
     if integration_key:
         category = "integration"
+        key = integration_key
+        origin = "type"
+    if not key and allow_type_fallback:
+        key = _boundary_key(stem, category, scope_prefixes) or ""
     if not key:
-        key = integration_key or (
+        key = (
             _entrypoint_key(stem, scope_prefixes) if allow_type_fallback else None
         ) or (
             _entity_key(stem, scope_prefixes)
             if allow_type_fallback
             and set(raw_normalized) & {"domain", "entity"}
+            else ""
+        ) or (
+            _plain_type_key(stem, scope_prefixes)
+            if allow_type_fallback and allow_plain_type_fallback
             else ""
         )
     if not key and category != "business":
@@ -297,7 +405,12 @@ def _candidate_identity(
     return category, key, origin
 
 
-def _has_domain_signal(relative_package: tuple[str, ...], stem: str) -> bool:
+def _has_domain_signal(
+    relative_package: tuple[str, ...],
+    stem: str,
+    *,
+    allow_plain_type_fallback: bool = False,
+) -> bool:
     normalized = [
         segment for part in relative_package if (segment := _normalize_segment(part))
     ]
@@ -318,6 +431,10 @@ def _has_domain_signal(relative_package: tuple[str, ...], stem: str) -> bool:
     return (
         _entrypoint_key(stem, []) is not None
         or _integration_key(stem, []) is not None
+        or (
+            allow_plain_type_fallback
+            and _plain_type_key(stem, []) is not None
+        )
     )
 
 
@@ -352,30 +469,49 @@ def build_spring_domain_candidates(
                 )
             )
 
-    entrypoint_packages: dict[tuple[str, str], list[tuple[str, ...]]] = {}
+    entrypoint_packages: dict[str, list[tuple[str, ...]]] = {}
     for path in entrypoints:
         coordinates = _source_coordinates(path)
         if coordinates is None:
             continue
-        source_root, package, _ = coordinates
+        _, package, _ = coordinates
         module_root = module_owner(path, scoped_module_roots)
-        entrypoint_packages.setdefault((module_root, source_root), []).append(package)
+        entrypoint_packages.setdefault(module_root, []).append(package)
 
-    packages_by_root: dict[tuple[str, str], list[tuple[str, ...]]] = {}
-    for _, module_root, source_root, package, _, _ in records:
-        packages_by_root.setdefault((module_root, source_root), []).append(package)
-    base_packages = {}
-    for root_key, packages in packages_by_root.items():
-        entrypoint_base = entrypoint_packages.get(root_key)
-        base_packages[root_key] = _common_prefix(
-            entrypoint_base or packages,
-            leave_one=not bool(entrypoint_base),
-        )
+    packages_by_module: dict[str, list[tuple[str, ...]]] = {}
+    for _, module_root, _, package, _, _ in records:
+        packages_by_module.setdefault(module_root, []).append(package)
+    base_packages: dict[tuple[str, tuple[str, ...]], tuple[str, ...]] = {}
+    for module_root, packages in packages_by_module.items():
+        module_entrypoints = entrypoint_packages.get(module_root, [])
+        fallback_bases = _library_package_bases(packages)
+        if module_entrypoints:
+            for package in set(packages):
+                prefixes = [
+                    _common_prefix([entrypoint, package], leave_one=False)
+                    for entrypoint in module_entrypoints
+                ]
+                entrypoint_base = max(
+                    prefixes,
+                    key=lambda prefix: (len(prefix), prefix),
+                )
+                base_packages[(module_root, package)] = (
+                    entrypoint_base
+                    if _namespace_length(package)
+                    and len(entrypoint_base) >= _namespace_length(package)
+                    else fallback_bases[package]
+                )
+            continue
+        for package in packages:
+            base_packages[(module_root, package)] = fallback_bases[package]
 
     identified = []
     unidentified = []
+    entrypoint_paths = set(entrypoints)
     for path, module_root, source_root, package, stem, type_names in records:
-        base = base_packages[(module_root, source_root)]
+        if path in entrypoint_paths:
+            continue
+        base = base_packages[(module_root, package)]
         relative = package[len(base) :] if package[: len(base)] == base else package
         names = (
             tuple((type_name, True) for type_name in type_names)
@@ -383,10 +519,14 @@ def build_spring_domain_candidates(
             else ((stem, declared_types is None),)
         )
         for type_name, allow_type_fallback in names:
+            allow_plain_type_fallback = (
+                not relative
+            )
             identity = _candidate_identity(
                 relative,
                 type_name,
                 allow_type_fallback=allow_type_fallback,
+                allow_plain_type_fallback=allow_plain_type_fallback,
             )
             if identity is None:
                 if allow_type_fallback:
@@ -400,7 +540,11 @@ def build_spring_domain_candidates(
                     module_root,
                     source_root,
                     identity,
-                    _has_domain_signal(relative, type_name),
+                    _has_domain_signal(
+                        relative,
+                        type_name,
+                        allow_plain_type_fallback=allow_plain_type_fallback,
+                    ),
                 )
             )
 

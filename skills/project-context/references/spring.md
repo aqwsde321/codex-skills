@@ -8,7 +8,7 @@ plan의 `project_profile.id`가 `spring`일 때만 읽는다. Spring 지식을 �
 - Controller, Service, Repository 같은 기술 layer를 그대로 concept taxonomy로 만들지 않는다. 실제 domain, request workflow, batch lifecycle, integration boundary를 canonical concept로 삼는다.
 - profile은 조사 후보이지 사실의 증거가 아니다. dependency와 경로만으로 기능이 활성화됐다고 단정하지 않고 설정·consumer·test를 함께 확인한다.
 - 자동 profile inventory는 configuration 내용을 열지 않고 경로만 기록한다. 문서 조사에서는 key 구조와 source consumer만 확인하며 secret, credential, token, 실제 private endpoint 값을 출력하거나 문서에 복사하지 않는다.
-- domain inventory는 profile의 Spring module 범위 안에서 고정한 tree의 production Java/Kotlin source만 사용한다. 기술 package 뒤의 업무 segment와 최상위 type 선언을 기준으로 layer를 가로질러 묶고, test·generated·credential·비-Spring sibling module은 읽지 않는다.
+- domain inventory는 profile의 Spring module 범위 안에서 고정한 tree의 production Java/Kotlin source만 사용한다. entrypoint와 sibling package의 공통 namespace, 기술 package 뒤의 업무 segment, 최상위 type 선언을 기준으로 layer를 가로질러 묶고, test·generated·credential·비-Spring sibling module은 읽지 않는다.
 - Gradle Spring module과 ancestor `subprojects`·`allprojects` block의 runtime `project(":domain")`·`projects.domain` 의존성은 재귀적으로 따라가 순수 domain-library module도 범위에 넣는다. `compileOnly`·annotation processor·kapt·test dependency는 제외한다. settings의 custom `projectDir` 매핑, convention plugin 내부 의존성, Maven reactor library 연결은 자동 해석하지 않으므로, 그런 구조가 실제 domain을 소유하면 coverage 근거로 별도 concept/backlog를 남기고 이 규칙을 확장한다.
 
 ## 도메인 후보 검토
@@ -18,7 +18,7 @@ plan의 `project_profile.id`가 `spring`일 때만 읽는다. Spring 지식을 �
 - 실제로 독립된 업무 경계면 후보별 concept를 만든다. 하나의 종합 문서로 여러 후보를 완료 처리하지 않는다.
 - package-by-layer 저장소에서도 같은 feature 이름의 Controller·entity·service가 한 후보로 합쳐졌는지 확인한다.
 - `api/vN`, `service/impl` 같은 기술 container가 후보 key가 되지 않았는지 확인한다. batch·security도 하나로 강제 합치지 않고 실제 업무 key를 유지한다.
-- `Client`, `Gateway`, `Connector`, `Adapter` 최상위 선언은 외부 연동 후보로 확인한다. 같은 파일의 여러 최상위 선언은 서로 다른 후보가 될 수 있다.
+- `Client`, `Gateway`, `Connector`, `Adapter` 최상위 선언은 package 업무 key보다 우선하는 외부 연동 후보로 확인한다. batch configuration·tasklet, security provider·converter·filter, persistence entity도 flat 기술 package에서 type 이름의 업무 key를 유지하며, 같은 파일의 여러 최상위 선언은 서로 다른 후보가 될 수 있다.
 - root가 아닌 Spring module 후보 ID는 처음부터 module qualifier를 포함한다. 같은 domain 이름의 sibling module이 나중에 추가되어도 기존 후보 ID가 바뀌지 않으며, module별 후보를 각각 검토한다.
 - 경로 기반 heuristic이 하나의 업무를 잘못 분리하거나 기술 묶음을 후보로 만든 경우 억지 concept를 만들지 않는다. source 근거로 판단한 구체적 이유를 backlog 또는 ignored resolution에 남긴다.
 

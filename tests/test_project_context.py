@@ -739,6 +739,293 @@ read_when: 실행 흐름 변경 또는 동작 검증
         )
         self.assertEqual(order["file_count"], 2)
 
+    def test_spring_domain_inventory_splits_sibling_and_type_boundaries(self):
+        nested_entrypoint = "src/main/java/com/acme/app/AppApplication.java"
+        sibling_candidates = project_context_domain.build_spring_domain_candidates(
+            [
+                nested_entrypoint,
+                "src/main/java/com/acme/orders/OrderService.java",
+                "src/main/java/com/acme/customers/CustomerService.java",
+            ],
+            [nested_entrypoint],
+        )
+        self.assertEqual(
+            [candidate["id"] for candidate in sibling_candidates],
+            [
+                "spring-domain:business:customers",
+                "spring-domain:business:orders",
+            ],
+        )
+
+        entrypoint = "src/main/java/com/acme/AppApplication.java"
+        paths_and_types = {
+            entrypoint: ("AppApplication",),
+            "src/main/java/com/acme/batch/InvoiceJobConfiguration.java": (
+                "InvoiceJobConfiguration",
+            ),
+            "src/main/java/com/acme/batch/PayoutTasklet.java": ("PayoutTasklet",),
+            "src/main/java/com/acme/batch/RefundBatchConfiguration.java": (
+                "RefundBatchConfiguration",
+            ),
+            "src/main/java/com/acme/batch/SettlementStepConfiguration.java": (
+                "SettlementStepConfiguration",
+            ),
+            "src/main/java/com/acme/batch/TaxJobConfig.java": ("TaxJobConfig",),
+            "src/main/java/com/acme/batch/TransferBatchConfig.java": (
+                "TransferBatchConfig",
+            ),
+            "src/main/java/com/acme/batch/InvoiceItemReader.java": (
+                "InvoiceItemReader",
+            ),
+            "src/main/java/com/acme/batch/PayoutItemWriter.java": (
+                "PayoutItemWriter",
+            ),
+            "src/main/java/com/acme/batch/RefundItemProcessor.java": (
+                "RefundItemProcessor",
+            ),
+            "src/main/java/com/acme/security/JwtFilter.java": ("JwtFilter",),
+            "src/main/java/com/acme/security/ApiKeyFilter.java": ("ApiKeyFilter",),
+            "src/main/java/com/acme/security/JwtAuthenticationProvider.java": (
+                "JwtAuthenticationProvider",
+            ),
+            "src/main/java/com/acme/security/RoleAuthorizationManager.java": (
+                "RoleAuthorizationManager",
+            ),
+            "src/main/java/com/acme/security/SessionSecurityConfiguration.java": (
+                "SessionSecurityConfiguration",
+            ),
+            "src/main/java/com/acme/security/TokenAuthenticationConverter.java": (
+                "TokenAuthenticationConverter",
+            ),
+            "src/main/java/com/acme/security/SessionAuthenticationManager.java": (
+                "SessionAuthenticationManager",
+            ),
+            "src/main/java/com/acme/security/WebSecurityConfigurer.java": (
+                "WebSecurityConfigurer",
+            ),
+            "src/main/kotlin/com/acme/order/Adapters.kt": (
+                "PaymentClient",
+                "ShippingGateway",
+            ),
+            "src/main/java/com/acme/persistence/OrderEntity.java": ("OrderEntity",),
+        }
+        candidates = project_context_domain.build_spring_domain_candidates(
+            list(paths_and_types),
+            [entrypoint],
+            declared_types=paths_and_types,
+        )
+
+        self.assertEqual(
+            [candidate["id"] for candidate in candidates],
+            [
+                "spring-domain:batch:invoice",
+                "spring-domain:batch:payout",
+                "spring-domain:batch:refund",
+                "spring-domain:batch:settlement",
+                "spring-domain:batch:tax",
+                "spring-domain:batch:transfer",
+                "spring-domain:business:order",
+                "spring-domain:integration:payment",
+                "spring-domain:integration:shipping",
+                "spring-domain:security:api-key",
+                "spring-domain:security:jwt",
+                "spring-domain:security:role",
+                "spring-domain:security:session",
+                "spring-domain:security:token",
+                "spring-domain:security:web",
+            ],
+        )
+
+    def test_spring_domain_inventory_scopes_packages_per_module_namespace(self):
+        entrypoints = [
+            "src/main/java/com/acme/app/AppApplication.java",
+            "src/main/java/org/vendor/app/VendorApplication.java",
+        ]
+        candidates = project_context_domain.build_spring_domain_candidates(
+            [
+                *entrypoints,
+                "src/main/java/com/acme/orders/OrderService.java",
+                "src/main/java/org/vendor/customers/CustomerService.java",
+            ],
+            entrypoints,
+        )
+
+        unrelated_candidates = project_context_domain.build_spring_domain_candidates(
+            [
+                entrypoints[0],
+                "src/main/java/org/vendor/customers/CustomerService.java",
+                "src/main/java/org/vendor/orders/OrderService.java",
+            ],
+            [entrypoints[0]],
+        )
+        self.assertEqual(
+            [candidate["id"] for candidate in unrelated_candidates],
+            [
+                "spring-domain:business:customers",
+                "spring-domain:business:orders",
+            ],
+        )
+
+        self.assertEqual(
+            [candidate["id"] for candidate in candidates],
+            [
+                "spring-domain:business:customers",
+                "spring-domain:business:orders",
+            ],
+        )
+
+    def test_spring_domain_inventory_shares_package_bases_across_languages(self):
+        entrypoint = "src/main/java/com/acme/bootstrap/AppApplication.java"
+        candidates = project_context_domain.build_spring_domain_candidates(
+            [
+                entrypoint,
+                "src/main/kotlin/com/acme/CustomerService.kt",
+                "src/main/kotlin/com/acme/OrderService.kt",
+            ],
+            [entrypoint],
+        )
+
+        self.assertEqual(
+            [candidate["id"] for candidate in candidates],
+            [
+                "spring-domain:business:customer",
+                "spring-domain:business:order",
+            ],
+        )
+
+    def test_spring_library_domain_ids_survive_unrelated_namespace_addition(self):
+        original_paths = [
+            "src/main/java/com/acme/customers/CustomerService.java",
+            "src/main/java/com/acme/orders/OrderService.java",
+        ]
+        before = project_context_domain.build_spring_domain_candidates(
+            original_paths,
+            [],
+        )
+        after = project_context_domain.build_spring_domain_candidates(
+            [
+                *original_paths,
+                "src/main/java/org/vendor/audit/AuditService.java",
+            ],
+            [],
+        )
+
+        self.assertEqual(
+            [candidate["id"] for candidate in before],
+            [
+                "spring-domain:business:customers",
+                "spring-domain:business:orders",
+            ],
+        )
+        self.assertTrue(
+            {candidate["id"] for candidate in before}
+            <= {candidate["id"] for candidate in after}
+        )
+
+        hosted_paths = [
+            "src/main/java/io/gitee/team1/customers/CustomerService.java",
+            "src/main/java/io/gitee/team1/orders/OrderService.java",
+        ]
+        hosted_before = project_context_domain.build_spring_domain_candidates(
+            hosted_paths,
+            [],
+        )
+        hosted_after = project_context_domain.build_spring_domain_candidates(
+            [
+                *hosted_paths,
+                "src/main/java/io/gitee/team2/audit/AuditService.java",
+            ],
+            [],
+        )
+        self.assertTrue(
+            {candidate["id"] for candidate in hosted_before}
+            <= {candidate["id"] for candidate in hosted_after}
+        )
+
+        collision_candidates = project_context_domain.build_spring_domain_candidates(
+            [
+                "src/main/java/com/foo_bar/orders/OrderService.java",
+                "src/main/java/com/fooBar/customers/CustomerService.java",
+            ],
+            [],
+        )
+        self.assertEqual(
+            [candidate["id"] for candidate in collision_candidates],
+            [
+                "spring-domain:business:customers",
+                "spring-domain:business:orders",
+            ],
+        )
+
+    def test_spring_library_root_package_uses_type_boundaries(self):
+        candidates = project_context_domain.build_spring_domain_candidates(
+            [
+                "src/main/java/com/acme/Customer.java",
+                "src/main/java/com/acme/Order.java",
+            ],
+            [],
+        )
+
+        self.assertEqual(
+            [candidate["id"] for candidate in candidates],
+            [
+                "spring-domain:business:customer",
+                "spring-domain:business:order",
+            ],
+        )
+
+        entrypoint = "src/main/java/com/acme/AppApplication.java"
+        application_candidates = project_context_domain.build_spring_domain_candidates(
+            [
+                entrypoint,
+                "src/main/java/com/acme/Customer.java",
+                "src/main/java/com/acme/Order.java",
+            ],
+            [entrypoint],
+        )
+        self.assertEqual(
+            [candidate["id"] for candidate in application_candidates],
+            [
+                "spring-domain:business:customer",
+                "spring-domain:business:order",
+            ],
+        )
+
+    def test_spring_domain_inventory_preserves_shallow_boundary_packages(self):
+        entrypoint = "src/main/java/security/AppApplication.java"
+        candidates = project_context_domain.build_spring_domain_candidates(
+            [
+                entrypoint,
+                "src/main/java/security/ApiKeyFilter.java",
+                "src/main/java/batch/InvoiceJobConfig.java",
+            ],
+            [entrypoint],
+        )
+
+        self.assertEqual(
+            [candidate["id"] for candidate in candidates],
+            [
+                "spring-domain:batch:invoice",
+                "spring-domain:security:api-key",
+            ],
+        )
+
+        nested_candidates = project_context_domain.build_spring_domain_candidates(
+            [
+                "src/main/java/app/AppApplication.java",
+                "src/main/java/security/filter/ApiKeyFilter.java",
+                "src/main/java/batch/config/InvoiceJobConfig.java",
+            ],
+            ["src/main/java/app/AppApplication.java"],
+        )
+        self.assertEqual(
+            [candidate["id"] for candidate in nested_candidates],
+            [
+                "spring-domain:batch:invoice",
+                "spring-domain:security:api-key",
+            ],
+        )
+
     def test_spring_domain_inventory_scopes_modules_and_reads_declared_types(self):
         source_commit = self.commit_files(
             {
@@ -1724,6 +2011,7 @@ read_when: {title} 기능이나 상태 흐름을 변경할 때
             "src/security/credentials/CredentialService.java",
             "src/security/credentials.proto",
             "src/security/JwtTokenService.java",
+            "storefront/src/main/java/security/ApiKeyFilter.java",
             "src/security/secrets.tf",
             "src/security/token.sql",
             "src/token.txt",
@@ -1776,6 +2064,7 @@ read_when: {title} 기능이나 상태 흐름을 변경할 때
                 "src/security/credentials/CredentialService.java",
                 "src/security/credentials.proto",
                 "src/security/JwtTokenService.java",
+                "storefront/src/main/java/security/ApiKeyFilter.java",
                 "src/security/secrets.tf",
                 "src/security/token.sql",
                 "docs/credentials.rst",
@@ -2168,6 +2457,13 @@ read_when: {title} 기능이나 상태 흐름을 변경할 때
             False,
             None,
             coverage_resolutions=self.coverage_resolutions(source_commit),
+            local_context_resolutions=[
+                {
+                    "path": project_context_update.DEFAULT_DOC,
+                    "resolution": "reviewed",
+                    "reason": "the fixture intentionally created this context home",
+                }
+            ],
             reviewed_commit_override=source_commit,
         )
 
@@ -2486,7 +2782,6 @@ read_when: {title} 기능이나 상태 흐름을 변경할 때
         self.assertEqual((self.root / "app.py").read_text(encoding="utf-8"), "print('dirty')\n")
 
     def test_metadata_less_finalize_uses_head_while_source_is_dirty(self):
-        self.write_context()
         project_context_update.write_temp_plan(
             self.root,
             project_context_update.DEFAULT_TEMP_PLAN,
@@ -2496,6 +2791,7 @@ read_when: {title} 기능이나 상태 흐름을 변경할 때
                 project_context_update.DEFAULT_METADATA,
             ),
         )
+        self.write_context()
         metadata_path = self.root / project_context_update.DEFAULT_METADATA
         (self.root / "app.py").write_text("print('dirty')\n", encoding="utf-8")
         fresh_hash = project_context_update.docs_content_hash(
@@ -2521,7 +2817,6 @@ read_when: {title} 기능이나 상태 흐름을 변경할 때
         self.assertEqual((self.root / "app.py").read_text(encoding="utf-8"), "print('dirty')\n")
 
     def test_finalize_rejects_head_change_after_source_commit_is_pinned(self):
-        self.write_context()
         source_commit = self.git("rev-parse", "HEAD")
         before_hash = project_context_update.docs_content_hash(
             self.root,
@@ -2529,6 +2824,16 @@ read_when: {title} 기능이나 상태 흐름을 변경할 때
                 self.root, project_context_update.DEFAULT_DOC
             ),
         )
+        project_context_update.write_temp_plan(
+            self.root,
+            project_context_update.DEFAULT_TEMP_PLAN,
+            project_context_update.build_plan(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+            ),
+        )
+        self.write_context()
         original_build_plan = project_context_update.build_plan
 
         def build_plan_and_advance_head(*args, **kwargs):
@@ -2617,6 +2922,7 @@ read_when: {title} 기능이나 상태 흐름을 변경할 때
         self.assertEqual(
             set(plan["local_only_context_drift"]),
             {
+                "docs/project-context.md",
                 "docs/project-context/architecture/index.md",
                 "docs/project-context/architecture/overview.md",
                 "docs/project-context/workflows/index.md",
@@ -2649,6 +2955,7 @@ read_when: {title} 기능이나 상태 흐름을 변경할 때
         self.assertEqual(
             {entry["path"] for entry in resolutions},
             {
+                "docs/project-context.md",
                 "docs/project-context/architecture/index.md",
                 "docs/project-context/architecture/overview.md",
                 "docs/project-context/workflows/index.md",
@@ -2658,6 +2965,47 @@ read_when: {title} 기능이나 상태 흐름을 변경할 때
         self.assertTrue(
             all(entry["resolution"] == "reviewed" for entry in resolutions)
         )
+
+    def test_invalid_metadata_file_does_not_enable_metadata_less_init(self):
+        self.commit_files({".gitignore": "docs/\n"}, "ignore local context")
+        self.write_context()
+        metadata_path = self.root / project_context_update.DEFAULT_METADATA
+        metadata_path.parent.mkdir(parents=True)
+
+        for payload in ("{}\n", "not-json\n"):
+            with self.subTest(payload=payload.strip()):
+                metadata_path.write_text(payload, encoding="utf-8")
+                plan = project_context_update.build_plan(
+                    self.root,
+                    project_context_update.DEFAULT_DOC,
+                    project_context_update.DEFAULT_METADATA,
+                )
+                plan_path = project_context_update.write_temp_plan(
+                    self.root,
+                    project_context_update.DEFAULT_TEMP_PLAN,
+                    plan,
+                )
+                foreign = self.root / "docs/project-context/foreign/overview.md"
+                foreign.parent.mkdir(parents=True, exist_ok=True)
+                foreign.write_text("# Foreign context\n", encoding="utf-8")
+                current_plan = project_context_update.build_plan(
+                    self.root,
+                    project_context_update.DEFAULT_DOC,
+                    project_context_update.DEFAULT_METADATA,
+                )
+
+                self.assertTrue(plan["metadata_present"])
+                self.assertIn(
+                    "docs/project-context.md",
+                    plan["local_only_context_drift"],
+                )
+                with self.assertRaisesRegex(ValueError, "must be reviewed or removed"):
+                    project_context_update.resolve_local_context_drift(
+                        current_plan, plan_path.read_text(encoding="utf-8")
+                    )
+
+                foreign.unlink()
+                plan_path.unlink()
 
     def test_metadata_less_plan_rejects_removed_baseline_entry(self):
         self.commit_files({".gitignore": "docs/\n"}, "ignore local context")
@@ -3096,7 +3444,6 @@ read_when: 주문 처리 동작을 변경할 때
         gitignore.write_text("/AGENTS.md\n", encoding="utf-8")
         self.git("add", ".gitignore")
         self.git("commit", "-m", "ignore agent entrypoint")
-        self.write_context()
         project_context_update.write_temp_plan(
             self.root,
             project_context_update.DEFAULT_TEMP_PLAN,
@@ -3106,6 +3453,7 @@ read_when: 주문 처리 동작을 변경할 때
                 project_context_update.DEFAULT_METADATA,
             ),
         )
+        self.write_context()
         metadata_path = self.root / project_context_update.DEFAULT_METADATA
         fresh_hash = project_context_update.docs_content_hash(
             self.root,
@@ -3944,13 +4292,24 @@ read_when: 주문 처리 동작을 변경할 때
         )
 
     def test_finalize_requires_plan_for_initial_repository_coverage(self):
+        context = self.write_context()
+        documented_commit = self.git("rev-parse", "HEAD")
+        self.git("add", "AGENTS.md", "docs/project-context.md")
+        self.git("commit", "-m", "docs: add initial project context")
+        source_commit = self.git("rev-parse", "HEAD")
+        context.write_text(
+            context.read_text(encoding="utf-8").replace(
+                f"source_commit: {documented_commit}",
+                f"source_commit: {source_commit}",
+            ),
+            encoding="utf-8",
+        )
         before_hash = project_context_update.docs_content_hash(
             self.root,
             project_context_update.discover_docs(
                 self.root, project_context_update.DEFAULT_DOC
             ),
         )
-        self.write_context()
 
         with self.assertRaisesRegex(
             ValueError, "coverage review requires the temporary plan"
@@ -3962,7 +4321,7 @@ read_when: 주문 처리 동작을 변경할 때
                 "init",
                 True,
                 before_hash,
-                source_commit=self.git("rev-parse", "HEAD"),
+                source_commit=source_commit,
             )
 
         self.assertFalse(
@@ -6669,7 +7028,7 @@ spring-security-test = { module = "org.springframework.security:spring-security-
     alias(libs.plugins.spring.boot)
 }
 dependencies {
-    implementation(libs.spring.web)
+    implementation(libs.spring.web.get())
     implementation(libs.spring.batch)
     runtimeOnly(libs.flyway.core)
     testImplementation(libs.spring.security.test)
@@ -6702,6 +7061,122 @@ spring-web = "org.springframework.boot:spring-boot-starter-web:3.5.0"
 
         self.assertEqual(plugins, {})
         self.assertEqual(libraries, {})
+
+        plugins, libraries = project_context_profile._parse_version_catalog(
+            '''[versions]
+spring = "3.5.0"
+[versions.spring]
+strictly = "[3.5,4.0["
+[libraries]
+spring-web = { module = "org.springframework.boot:spring-boot-starter-web", version.ref = "spring" }
+'''
+        )
+        self.assertEqual(plugins, {})
+        self.assertEqual(libraries, {})
+
+        invalid_versions = (
+            "spring = nope",
+            "spring = [1,,2]",
+            'spring = "\\q"',
+            'spring = "3.5.0"\nspring = "3.5.1"',
+            'spring = "3.5.0"\nspring.web = "3.5.1"',
+        )
+        for version in invalid_versions:
+            with self.subTest(version=version):
+                plugins, libraries = project_context_profile._parse_version_catalog(
+                    f'''[versions]
+{version}
+[libraries]
+spring-web = {{ module = "org.springframework.boot:spring-boot-starter-web", version.ref = "spring" }}
+'''
+                )
+                self.assertEqual(plugins, {})
+                self.assertEqual(libraries, {})
+
+        plugins, libraries = project_context_profile._parse_version_catalog(
+            '''[libraries]
+duplicate = { module = "com.example:first" }
+duplicate = { module = "com.example:second" }
+spring-web = { module = "org.springframework.boot:spring-boot-starter-web" }
+'''
+        )
+        self.assertEqual(plugins, {})
+        self.assertEqual(libraries, {})
+
+    def test_spring_profile_rejects_malformed_inline_catalog_values(self):
+        for value in (
+            '} { module = "org.springframework.boot:spring-boot-starter-web"',
+            '{ module = "org.springframework.boot:spring-boot-starter-web" } trailing',
+            '{ module = "org.springframework.boot:spring-boot-starter-web" broken }',
+            '{ module = "org.springframework.boot:spring-boot-starter-web", broken }',
+            '{ module = "org.springframework.boot:spring-boot-starter-web" name = "web" }',
+            '{ module = "org.springframework.boot:spring-boot-starter-web", version = nope }',
+            '{ module = "org.springframework.boot:spring-boot-starter-web", version = [1,,2] }',
+            '{ module = "org.springframework.boot:spring-boot-starter-web", version = "\\q" }',
+            '{ module = "org.springframework.boot:spring-boot-starter-web", version = { ref = "v" }, version.ref = "v" }',
+        ):
+            with self.subTest(value=value):
+                plugins, libraries = project_context_profile._parse_version_catalog(
+                    f"[libraries]\nspring-web = {value}\n"
+                )
+
+                self.assertEqual(plugins, {})
+                self.assertEqual(libraries, {})
+
+        plugins, libraries = project_context_profile._parse_version_catalog(
+            '''[libraries]
+spring-web = { module = "org.springframework.boot:spring-boot-starter-web" }
+[libraries]
+spring-batch = { module = "org.springframework.boot:spring-boot-starter-batch" }
+'''
+        )
+        self.assertEqual(plugins, {})
+        self.assertEqual(libraries, {})
+
+    def test_gradle_catalog_aliases_expand_only_standalone_code_accessors(self):
+        source = '''dependencies {
+    implementation(foo.libs.spring.web.get())
+    implementation("com.example:libs.spring.web.get():1.0")
+    // implementation(libs.spring.web)
+    def slashy = /libs.spring.web.get()/
+    def dollarSlashy = $/libs.spring.web.get()/$
+    implementation /libs.spring.web.get()/
+    implementation(libs.spring.web.get ())
+}
+'''
+
+        expanded = project_context_profile._expand_gradle_catalog_aliases(
+            source,
+            {},
+            {"spring.web": "org.springframework.boot:spring-boot-starter-web"},
+        )
+
+        self.assertEqual(
+            expanded,
+            source.replace(
+                "implementation(libs.spring.web.get ())",
+                'implementation("org.springframework.boot:spring-boot-starter-web")',
+            ),
+        )
+
+    def test_spring_profile_version_catalog_scans_quoted_markers_and_comments(self):
+        _, libraries = project_context_profile._parse_version_catalog(
+            """[libraries]
+spring-web = {
+    module = "org.springframework.boot:spring-boot-starter-web",
+    version = "{3.5#stable}"
+} # trailing comment }
+spring-batch = { module = "org.springframework.boot:spring-boot-starter-batch", version = { rejectAll = true } }
+"""
+        )
+
+        self.assertEqual(
+            libraries,
+            {
+                "spring.batch": "org.springframework.boot:spring-boot-starter-batch",
+                "spring.web": "org.springframework.boot:spring-boot-starter-web",
+            },
+        )
 
     def test_spring_profile_ignores_inactive_version_catalog_plugin(self):
         source_commit = self.commit_files(

@@ -30,6 +30,8 @@
 
 원본의 두 축 구조는 유지하고 Codex tool, 호출 문법, 로컬 context 경로, WIP 범위 누락만 최소 수정한다. 한국어 별칭은 instruction 파일에서만 관리한다.
 
+`diagnosing-bugs`의 JPA·transaction 재현 규칙은 운영 장애 오진을 막기 위한 로컬 확장이다.
+
 `code-review`는 보고 전용 skill이다. 자동 수정, 테스트, 커밋, 반복 옵션은 일반 요청으로 별도 수행한다.
 
 `code-review`는 사용 가능한 repository connector나 CLI로 이슈를 조회한다. 조회 수단이나 spec이 없으면 사용자에게 spec 위치를 묻는다.
@@ -47,6 +49,7 @@ codex-skills/
 │   └── turn_usage_summary.py
 ├── instructions/
 │   ├── docs.md
+│   ├── codegraph.md
 │   ├── git.md
 │   └── skill-shortcuts.md
 └── skills/
@@ -85,6 +88,7 @@ done
 ```bash
 mkdir -p ~/.codex/skills ~/.codex/instructions
 cp -R skills/* ~/.codex/skills/
+cp instructions/codegraph.md ~/.codex/instructions/
 cp instructions/git.md ~/.codex/instructions/
 cp instructions/skill-shortcuts.md ~/.codex/instructions/
 ```
@@ -152,6 +156,7 @@ Turn: 7,000 tok; ctx 9.93%; acct left 5h 96%, 7d 99%
 
 - Git/커밋 메시지 규칙은 `~/.codex/instructions/git.md`를 따른다.
 - 스킬 호출어와 실행 보조 규칙은 `~/.codex/instructions/skill-shortcuts.md`를 따른다.
+- 저장소 루트에 `.codegraph/`가 있으면 코드 탐색 전에 `~/.codex/instructions/codegraph.md`를 읽는다.
 ```
 
 ## Development

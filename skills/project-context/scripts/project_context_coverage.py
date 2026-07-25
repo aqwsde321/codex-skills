@@ -367,7 +367,11 @@ def is_context_relevant_path(path: str) -> bool:
     stem = PurePosixPath(basename).stem
     source_document = suffix in SOURCE_DOCUMENT_SUFFIXES
     trusted_root = lowered_directories[0] if lowered_directories else None
-    if trusted_root is None:
+    if suffix in CODE_SUFFIXES and any(
+        part in SOURCE_TREE_SEGMENTS for part in lowered_directories
+    ):
+        trusted_named_source = True
+    elif trusted_root is None:
         trusted_named_source = suffix in CODE_SUFFIXES
     elif trusted_root == "docs":
         trusted_named_source = source_document

@@ -14,6 +14,7 @@ from project_context_agents import (
     END_MARKER as AGENT_END_MARKER,
     START_MARKER as AGENT_START_MARKER,
 )
+from project_context_contract import SCHEMA_VERSION
 from project_context_index import parse_frontmatter
 from project_context_markdown import (
     iter_relative_link_targets as iter_relative_links,
@@ -823,7 +824,7 @@ def local_context_drift_paths(
             sorted(
                 doc
                 for doc in docs
-                if doc not in {doc_rel, DEFAULT_TEMP_PLAN}
+                if doc != DEFAULT_TEMP_PLAN and (root / doc).is_file()
             ),
         )
     recorded_docs: set[str] = set()
@@ -831,10 +832,22 @@ def local_context_drift_paths(
         value = persisted_metadata.get(field)
         if isinstance(value, list):
             recorded_docs.update(path for path in value if isinstance(path, str))
+    legacy_docs = persisted_metadata.get("docs")
+    if (
+        persisted_metadata.get("generator") == "project-context"
+        and is_structured_update_metadata(persisted_metadata)
+        and persisted_metadata.get("schema_version") != SCHEMA_VERSION
+        and isinstance(legacy_docs, list)
+    ):
+        recorded_docs.update(
+            path for path in legacy_docs if isinstance(path, str)
+        )
     unrecorded = {
         doc
         for doc in docs
-        if doc not in {doc_rel, DEFAULT_TEMP_PLAN} and doc not in recorded_docs
+        if doc != DEFAULT_TEMP_PLAN
+        and (root / doc).is_file()
+        and doc not in recorded_docs
     }
     previous_doc_hashes = persisted_metadata.get("doc_hashes")
     previous_index_hashes = persisted_metadata.get("index_hashes")

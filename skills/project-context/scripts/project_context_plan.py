@@ -103,7 +103,8 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
         run_git_bytes(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])
     )
     last_update_metadata, last_update_metadata_source = load_last_update_metadata(root, metadata_rel)
-    persisted_metadata = read_json(root / metadata_rel)
+    metadata_path = root / metadata_rel
+    persisted_metadata = read_json(metadata_path)
     lineage_conflict = context_lineage_conflict(root, doc_rel, metadata_rel)
     previous_commit, previous_updated_at, previous_source = load_previous_context(root, doc_rel, metadata_rel)
     if lineage_conflict:
@@ -454,7 +455,7 @@ def build_plan(root: Path, doc_rel: str, metadata_rel: str) -> dict:
         "last_update_metadata_source": last_update_metadata_source,
         "context_lineage_conflict": lineage_conflict,
         "has_previous_context": has_previous_context,
-        "metadata_present": bool(persisted_metadata),
+        "metadata_present": metadata_path.exists(),
         "missing_last_update_warning": missing_last_update_warning,
         "previous_commit_source": previous_source,
         "metadata_path": metadata_rel,
