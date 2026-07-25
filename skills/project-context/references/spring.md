@@ -1,0 +1,36 @@
+# Spring 조사 지침
+
+plan의 `project_profile.id`가 `spring`일 때만 읽는다. Spring 지식을 설명하는 문서가 아니라, 저장소별 설정과 실행 경계를 빠뜨리지 않기 위한 조사 순서다.
+
+## 원칙
+
+- profile의 `module_roots`, `manifests`, `entrypoints`, `configuration_files`, `capabilities`, `inspection_targets`를 고정한 committed tree에서 확인한다.
+- Controller, Service, Repository 같은 기술 layer를 그대로 concept taxonomy로 만들지 않는다. 실제 domain, request workflow, batch lifecycle, integration boundary를 canonical concept로 삼는다.
+- profile은 조사 후보이지 사실의 증거가 아니다. dependency와 경로만으로 기능이 활성화됐다고 단정하지 않고 설정·consumer·test를 함께 확인한다.
+- 자동 profile inventory는 configuration 내용을 열지 않고 경로만 기록한다. 문서 조사에서는 key 구조와 source consumer만 확인하며 secret, credential, token, 실제 private endpoint 값을 출력하거나 문서에 복사하지 않는다.
+
+## 조사 순서
+
+1. manifest에서 Spring Boot·Java/Kotlin 버전, 실제 starter와 persistence·migration·operations dependency를 확인한다.
+2. `@SpringBootApplication` entrypoint와 component scan·configuration import 경계를 확인한다.
+3. `application*.yml`, `application*.yaml`, `application*.properties`, `bootstrap*`, `logback-spring.xml`의 key 구조와 profile·import 존재 여부를 확인한다. scalar 값은 문서로 옮기지 않는다.
+4. 설정 key를 `@ConfigurationProperties`, `@Value`, configuration bean 같은 실제 consumer와 연결한다. 외부 환경이나 config server가 값을 공급하면 runtime 값은 확인 불가로 남긴다.
+5. capability에 맞는 흐름만 조사한다.
+
+## capability별 확인점
+
+- `web`, `reactive-web`: route/controller → validation → service → persistence·external client → exception response
+- `security`: filter chain, authentication source, authorization rule, CORS/CSRF, method security, test boundary
+- `data-jpa`, `mybatis`: transaction boundary, entity/mapper ownership, bulk write, lazy state, migration과 schema source
+- `batch`: job/step 또는 scheduler entrypoint, transaction·restart·중복 실행·실패 복구, 운영 실행법
+- `scheduling`: trigger, lock/concurrency, timezone, retry와 idempotency
+- `messaging`: producer/consumer, acknowledgement, retry, dead-letter와 중복 처리
+- `flyway`, `liquibase`: 적용 순서, runtime schema expectation, rollback·호환 경계
+- `actuator`: health/readiness, metric·logging, 노출 경계
+
+## 문서화
+
+- 홈에는 Spring 자체 설명보다 애플리케이션 역할, 주요 domain, 전역 변경 위험을 쓴다.
+- concept에는 정상·실패·transaction·security·configuration 경계를 실제 workflow에 필요한 만큼 포함한다.
+- profile에 표시된 configuration file을 모두 나열하지 않는다. 동작 판단에 필요한 설정 source와 consumer만 `## 근거`에 연결한다.
+- profile capability가 source에서 확인되지 않으면 문서의 사실로 주장하지 않는다. coverage candidate는 capability와 별개로 전체 member를 검토해 기존 resolution 규칙으로 해소하며, capability 미확정만으로 `ignored` 처리하지 않는다.

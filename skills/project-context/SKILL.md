@@ -54,6 +54,8 @@ managed 문서와 top-level agent 진입점은 Git ignore 대상이어도 생성
 3. [update-workflow.md](references/update-workflow.md)
 4. [validation.md](references/validation.md)
 
+plan의 `project_profile.id`가 `spring`이면 계획 해석과 source 조사 전에 [spring.md](references/spring.md)를 전부 읽는다. 다른 framework profile은 추론하거나 대신 적용하지 않는다.
+
 ## 불변 규칙
 
 - 위키 탐색 깊이는 `홈 → area index → concept` 최대 2단계다.
@@ -76,12 +78,13 @@ managed 문서와 top-level agent 진입점은 Git ignore 대상이어도 생성
 
 1. Git root와 committed `HEAD` 기준점 고정, worktree 상태 확인
 2. 문서 snapshot과 변경·repository coverage plan 생성
-3. 필요하면 legacy migration dry-run 후 적용하고 다시 계획
-4. 문서 변경 run만 `_plan.md` 생성
-5. 영향 page와 필요한 1-hop 후보 조사·작성
-6. agent 안내 갱신
-7. finalize로 index·resolution·metadata 원자 확정
-8. 최종 validator 실행
+3. Spring profile이면 Spring 조사 지침 확인
+4. 필요하면 legacy migration dry-run 후 적용하고 다시 계획
+5. 문서 변경 run만 `_plan.md` 생성
+6. 영향 page와 필요한 1-hop 후보 조사·작성
+7. agent 안내 갱신
+8. finalize로 index·resolution·metadata 원자 확정
+9. 최종 validator 실행
 
 미커밋 source는 계획·조사·문서 근거에서 제외하고 plan의 `반영하지 않은 워크트리 소스`로 보고한다. 이전 `reviewed_commit` 이후 고정한 `HEAD`까지의 모든 커밋은 증분 검토 범위다. 현재 project-context 문서는 dirty여도 관리 대상으로 갱신한다. true `no-op`은 문서와 `_plan.md`를 만들지 않지만 agent 안내 확인과 review 기준점 확정은 수행한다.
 

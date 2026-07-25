@@ -24,6 +24,7 @@ def load_script(name):
 project_context_agents = load_script("project_context_agents")
 project_context_coverage = load_script("project_context_coverage")
 project_context_index = load_script("project_context_index")
+project_context_profile = load_script("project_context_profile")
 project_context_update = load_script("project_context_update")
 validate_project_context = load_script("validate_project_context")
 
@@ -5341,6 +5342,437 @@ read_when: 주문 처리 동작을 변경할 때
         )
 
         self.assertEqual(after, before)
+
+    def test_spring_profile_detects_gradle_capabilities_and_configuration_paths(self):
+        files = {
+            "build.gradle": """plugins { id 'org.springframework.boot' version '3.5.0' }
+dependencies {
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-security'
+    implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+}
+""",
+            "src/main/java/example/Application.java": """package example;
+@SpringBootApplication
+public class Application {}
+""",
+            "src/main/resources/application.yml": "spring:\n  application:\n    name: fixture\n",
+            "src/main/resources/application-prod.yml": "private-url: https://private.invalid\n",
+            "src/test/resources/application-test.yml": "password: should-not-leak\n",
+            "src/main/java/example/web/OrderController.java": "package example.web;\n",
+            "src/main/java/example/security/SecurityConfig.java": "package example.security;\n",
+            "src/main/java/example/jobs/OrderScheduler.java": "@Scheduled void run() {}\n",
+        }
+        for rel_path, content in files.items():
+            path = self.root / rel_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        self.git("add", *files)
+        self.git("commit", "-m", "add spring fixture")
+
+        profile = project_context_profile.detect_project_profile(
+            self.root, self.git("rev-parse", "HEAD")
+        )
+        rendered = json.dumps(profile, ensure_ascii=False)
+
+        self.assertEqual(profile["id"], "spring")
+        self.assertEqual(profile["languages"], ["java"])
+        self.assertEqual(
+            profile["entrypoints"],
+            ["src/main/java/example/Application.java"],
+        )
+        self.assertEqual(
+            profile["configuration_files"],
+            [
+                "src/main/resources/application-prod.yml",
+                "src/main/resources/application.yml",
+            ],
+        )
+        self.assertEqual(
+            profile["test_configuration_files"],
+            ["src/test/resources/application-test.yml"],
+        )
+        self.assertTrue(
+            {"data-jpa", "scheduling", "security", "web"}
+            <= set(profile["capabilities"])
+        )
+        self.assertNotIn("private.invalid", rendered)
+        self.assertNotIn("should-not-leak", rendered)
+
+    def test_spring_profile_detects_maven_and_kotlin_gradle_without_language_false_positive(self):
+        pom = self.root / "service" / "pom.xml"
+        pom.parent.mkdir()
+        pom.write_text(
+            """<project><parent><groupId>org.springframework.boot</groupId>
+<artifactId>spring-boot-starter-parent</artifactId></parent></project>
+""",
+            encoding="utf-8",
+        )
+        gradle = self.root / "build.gradle.kts"
+        gradle.write_text(
+            'plugins { id("org.springframework.boot") version "3.5.0" }\n',
+            encoding="utf-8",
+        )
+        java = self.root / "src/main/java/example/Application.java"
+        java.parent.mkdir(parents=True)
+        java.write_text("class Application {}\n", encoding="utf-8")
+        self.git("add", "service/pom.xml", "build.gradle.kts", str(java.relative_to(self.root)))
+        self.git("commit", "-m", "add spring manifests")
+
+        profile = project_context_profile.detect_project_profile(
+            self.root, self.git("rev-parse", "HEAD")
+        )
+
+        self.assertEqual(
+            profile["manifests"], ["build.gradle.kts", "service/pom.xml"]
+        )
+        self.assertEqual(profile["languages"], ["java"])
+
+    def test_spring_profile_uses_production_annotation_fallback_only(self):
+        test_app = self.root / "src/test/java/example/TestApplication.java"
+        test_app.parent.mkdir(parents=True)
+        test_app.write_text("@SpringBootApplication class TestApplication {}\n", encoding="utf-8")
+        self.git("add", str(test_app.relative_to(self.root)))
+        self.git("commit", "-m", "add test spring annotation")
+
+        self.assertIsNone(
+            project_context_profile.detect_project_profile(
+                self.root, self.git("rev-parse", "HEAD")
+            )
+        )
+
+        main_app = self.root / "src/main/java/example/Application.java"
+        main_app.parent.mkdir(parents=True)
+        main_app.write_text("@SpringBootApplication class Application {}\n", encoding="utf-8")
+        self.git("add", str(main_app.relative_to(self.root)))
+        self.git("commit", "-m", "add production spring annotation")
+
+        profile = project_context_profile.detect_project_profile(
+            self.root, self.git("rev-parse", "HEAD")
+        )
+        self.assertEqual(profile["entrypoints"], [str(main_app.relative_to(self.root))])
+
+    def test_spring_profile_ignores_manifest_comments_and_dirty_worktree(self):
+        gradle = self.root / "build.gradle"
+        gradle.write_text(
+            "// implementation 'org.springframework.boot:spring-boot-starter-web'\n"
+            "ext.marker = 'org.springframework.boot'\n",
+            encoding="utf-8",
+        )
+        comment_app = self.root / "src/main/java/example/CommentApplication.java"
+        comment_app.parent.mkdir(parents=True)
+        comment_app.write_text(
+            "// @SpringBootApplication\nclass CommentApplication {}\n",
+            encoding="utf-8",
+        )
+        self.git("add", "build.gradle", str(comment_app.relative_to(self.root)))
+        self.git("commit", "-m", "add generic gradle")
+        source_commit = self.git("rev-parse", "HEAD")
+
+        self.assertIsNone(
+            project_context_profile.detect_project_profile(self.root, source_commit)
+        )
+
+        gradle.write_text(
+            "plugins { id 'org.springframework.boot' version '3.5.0' }\n"
+            "dependencies { testImplementation 'org.springframework.boot:spring-boot-starter-security' }\n",
+            encoding="utf-8",
+        )
+        dirty_app = self.root / "src/main/java/example/Application.java"
+        dirty_app.parent.mkdir(parents=True, exist_ok=True)
+        dirty_app.write_text("@SpringBootApplication class Application {}\n", encoding="utf-8")
+
+        self.assertIsNone(
+            project_context_profile.detect_project_profile(self.root, source_commit)
+        )
+
+    def test_spring_profile_ignores_test_and_document_directory_capability_names(self):
+        gradle = self.root / "build.gradle"
+        gradle.write_text(
+            "plugins { id 'org.springframework.boot' version '3.5.0' }\n",
+            encoding="utf-8",
+        )
+        paths = {
+            "docs/security/overview.md": "# Security docs\n",
+            "src/test/java/example/batch/BatchTest.java": "class BatchTest {}\n",
+            "src/main/java/example/security/SecurityNotes.java": (
+                "// SecurityFilterChain is described elsewhere\nclass SecurityNotes {}\n"
+            ),
+            "src/main/java/example/controller/PlainController.java": (
+                "class PlainController {\n"
+                "  String type = \"SecurityFilterChain\";\n"
+                "  String annotation = \"@Scheduled\";\n"
+                "}\n"
+            ),
+        }
+        for rel_path, content in paths.items():
+            path = self.root / rel_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        self.git("add", "build.gradle", *paths)
+        self.git("commit", "-m", "add non-production names")
+
+        profile = project_context_profile.detect_project_profile(
+            self.root, self.git("rev-parse", "HEAD")
+        )
+
+        self.assertNotIn("security", profile["capabilities"])
+        self.assertNotIn("batch", profile["capabilities"])
+        self.assertNotIn("scheduling", profile["capabilities"])
+
+    def test_spring_profile_handles_nested_modules_and_excludes_non_main_sources(self):
+        paths = {
+            "service/build.gradle": "plugins { id 'org.springframework.boot' version '3.5.0' }\n",
+            "service/src/main/java/example/Application.java": (
+                "@SpringBootApplication class Application {}\n"
+            ),
+            "service/src/main/resources/application-staging.yml": "token: never-report\n",
+            "service/src/test/resources/application-test.yml": "password: never-report\n",
+            "service/src/test/java/example/security/TestConfig.java": "class TestConfig {}\n",
+            "service/src/testFixtures/java/example/FixtureApplication.java": (
+                "@SpringBootApplication class FixtureApplication {}\n"
+            ),
+            "service/src/main/java/generated/FakeApplication.java": (
+                "@SpringBootApplication class FakeApplication {}\n"
+            ),
+            "service/src/generated/src/main/java/example/AnotherFake.java": (
+                "@SpringBootApplication class AnotherFake {}\n"
+            ),
+            "docs/examples/src/main/java/example/DocApplication.java": (
+                "@SpringBootApplication class DocApplication {}\n"
+            ),
+            "service/build/resources/main/application-generated.yml": "generated: true\n",
+            "service/frontend/application.yml": "frontend: true\n",
+            "tooling/src/main/kotlin/security/Tool.kt": "val chain: SecurityFilterChain? = null\n",
+            "tooling/application.yml": "tooling: true\n",
+        }
+        for rel_path, content in paths.items():
+            path = self.root / rel_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        self.git("add", *paths)
+        self.git("commit", "-m", "add nested spring module")
+
+        profile = project_context_profile.detect_project_profile(
+            self.root, self.git("rev-parse", "HEAD")
+        )
+        rendered = json.dumps(profile, ensure_ascii=False)
+
+        self.assertEqual(
+            profile["entrypoints"],
+            ["service/src/main/java/example/Application.java"],
+        )
+        self.assertEqual(profile["module_roots"], ["service"])
+        self.assertEqual(profile["languages"], ["java"])
+        self.assertEqual(
+            profile["configuration_files"],
+            ["service/src/main/resources/application-staging.yml"],
+        )
+        self.assertEqual(
+            profile["test_configuration_files"],
+            ["service/src/test/resources/application-test.yml"],
+        )
+        self.assertNotIn("security", profile["capabilities"])
+        self.assertNotIn("never-report", rendered)
+
+    def test_spring_profile_scopes_root_plugin_declaration_to_entrypoint_modules(self):
+        paths = {
+            "build.gradle": (
+                "plugins { id 'org.springframework.boot' version '3.5.0' apply false }\n"
+            ),
+            "service/src/main/java/example/Application.java": (
+                "@SpringBootApplication class Application {}\n"
+            ),
+            "service/src/main/resources/application.yml": "service: true\n",
+            "tooling/src/main/kotlin/security/Tool.kt": (
+                "val chain: SecurityFilterChain? = null\n"
+            ),
+            "tooling/src/main/resources/application.yml": "tooling: true\n",
+        }
+        for rel_path, content in paths.items():
+            path = self.root / rel_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        self.git("add", *paths)
+        self.git("commit", "-m", "add spring aggregator")
+
+        profile = project_context_profile.detect_project_profile(
+            self.root, self.git("rev-parse", "HEAD")
+        )
+
+        self.assertEqual(profile["module_roots"], ["service"])
+        self.assertEqual(profile["languages"], ["java"])
+        self.assertEqual(
+            profile["configuration_files"],
+            ["service/src/main/resources/application.yml"],
+        )
+        self.assertNotIn("security", profile["capabilities"])
+
+    def test_spring_profile_uses_nearest_module_owner_for_root_application(self):
+        paths = {
+            "build.gradle": (
+                "plugins { id 'org.springframework.boot' version '3.5.0' }\n"
+            ),
+            "src/main/java/example/Application.java": (
+                "@SpringBootApplication class Application {}\n"
+            ),
+            "src/main/resources/application.yml": "root: true\n",
+            "tooling/src/main/kotlin/security/Tool.kt": (
+                "val chain: SecurityFilterChain? = null\n"
+            ),
+            "tooling/src/main/resources/application.yml": "tooling: true\n",
+        }
+        for rel_path, content in paths.items():
+            path = self.root / rel_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        self.git("add", *paths)
+        self.git("commit", "-m", "add root spring app and sibling")
+
+        profile = project_context_profile.detect_project_profile(
+            self.root, self.git("rev-parse", "HEAD")
+        )
+
+        self.assertEqual(profile["module_roots"], ["."])
+        self.assertEqual(profile["languages"], ["java"])
+        self.assertEqual(
+            profile["configuration_files"],
+            ["src/main/resources/application.yml"],
+        )
+        self.assertNotIn("security", profile["capabilities"])
+
+    def test_spring_profile_isolates_non_root_aggregator_siblings(self):
+        paths = {
+            "backend/pom.xml": (
+                "<project><parent><groupId>org.springframework.boot</groupId>"
+                "<artifactId>spring-boot-starter-parent</artifactId></parent></project>\n"
+            ),
+            "backend/service/src/main/java/example/Application.java": (
+                "@SpringBootApplication class Application {}\n"
+            ),
+            "backend/service/src/main/resources/application.yml": "service: true\n",
+            "backend/tooling/src/main/kotlin/security/Tool.kt": (
+                "val chain: SecurityFilterChain? = null\n"
+            ),
+            "backend/tooling/src/main/resources/application.yml": "tooling: true\n",
+        }
+        for rel_path, content in paths.items():
+            path = self.root / rel_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        self.git("add", *paths)
+        self.git("commit", "-m", "add nested spring aggregator")
+
+        profile = project_context_profile.detect_project_profile(
+            self.root, self.git("rev-parse", "HEAD")
+        )
+
+        self.assertEqual(
+            profile["module_roots"],
+            ["backend", "backend/service"],
+        )
+        self.assertEqual(profile["languages"], ["java"])
+        self.assertEqual(
+            profile["configuration_files"],
+            ["backend/service/src/main/resources/application.yml"],
+        )
+        self.assertNotIn("security", profile["capabilities"])
+
+    def test_spring_profile_does_not_read_excluded_manifests_or_source_literals(self):
+        paths = {
+            "build.gradle": (
+                "plugins {\n"
+                "  id('org.springframework.boot') version '3.5.0'\n"
+                "    apply false\n"
+                "}\n"
+                "def unused = 'org.springframework.boot:spring-boot-starter-web'\n"
+                "dependencies {\n"
+                "  testImplementation(\n"
+                "    'org.springframework.boot:spring-boot-starter-security'\n"
+                "  )\n"
+                "}\n"
+            ),
+            "module/pom.xml": (
+                "<project><build><pluginManagement><plugins><plugin>"
+                "<groupId>org.springframework.boot</groupId>"
+                "<artifactId>spring-boot-maven-plugin</artifactId>"
+                "</plugin></plugins></pluginManagement></build></project>\n"
+            ),
+            "docs/demo/build.gradle": (
+                "plugins { id 'org.springframework.boot' version '3.5.0' }\n"
+            ),
+            ".secrets/pom.xml": (
+                "<project><parent><groupId>org.springframework.boot</groupId>"
+                "<artifactId>spring-boot-starter-parent</artifactId></parent></project>\n"
+            ),
+            ".secrets/src/main/java/HiddenApplication.java": (
+                "@SpringBootApplication class HiddenApplication {}\n"
+            ),
+            "credentials/build.gradle": (
+                "plugins { id 'org.springframework.boot' version '3.5.0' }\n"
+            ),
+            "src/secrets/build.gradle": (
+                "plugins { id 'org.springframework.boot' version '3.5.0' }\n"
+            ),
+            "src/main/java/example/Notes.java": (
+                "class Notes {\n"
+                "  String annotation = \"\"\"\n"
+                "@SpringBootApplication\n"
+                "\"\"\";\n"
+                "  String security = \"SecurityFilterChain\";\n"
+                "}\n"
+            ),
+        }
+        for rel_path, content in paths.items():
+            path = self.root / rel_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        self.git("add", *paths)
+        self.git("commit", "-m", "add excluded spring-like text")
+        original_git_text = project_context_profile._git_text
+
+        def guarded_git_text(root, commit, path):
+            if path.startswith((".secrets/", "credentials/", "docs/", "src/secrets/")):
+                raise AssertionError(f"excluded path was read: {path}")
+            return original_git_text(root, commit, path)
+
+        with mock.patch.object(
+            project_context_profile,
+            "_git_text",
+            side_effect=guarded_git_text,
+        ):
+            profile = project_context_profile.detect_project_profile(
+                self.root, self.git("rev-parse", "HEAD")
+            )
+
+        self.assertIsNone(profile)
+
+    def test_plan_only_renders_spring_profile_for_spring_repository(self):
+        generic = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+        self.assertNotIn("project_profile", generic)
+        self.assertNotIn("## 프로젝트 프로필", project_context_update.format_plan(generic))
+
+        gradle = self.root / "build.gradle"
+        gradle.write_text(
+            "plugins { id 'org.springframework.boot' version '3.5.0' }\n",
+            encoding="utf-8",
+        )
+        self.git("add", "build.gradle")
+        self.git("commit", "-m", "add spring")
+
+        spring = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+
+        self.assertEqual(spring["project_profile"]["id"], "spring")
+        self.assertIn("## 프로젝트 프로필", project_context_update.format_plan(spring))
+        self.assertIn("## 프로젝트 프로필", project_context_update.format_temp_plan(spring))
 
 
 if __name__ == "__main__":

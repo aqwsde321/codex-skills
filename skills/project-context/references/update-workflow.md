@@ -48,6 +48,8 @@ managed project-context 문서나 `AGENTS.md`·`CLAUDE.md`가 Git ignore 대상�
 
 `source_change_paths`가 비어 있어도 `HEAD`에는 이전 파일과 이력이 모두 있다. 이 필드는 전체 source inventory가 아니라 이전 검토 기준점 이후의 committed 변경 목록이다.
 
+`project_profile.id`가 `spring`이면 `project_profile`의 module root, manifest, entrypoint, configuration file, capability, inspection target을 확인하고 [Spring 조사 지침](spring.md)을 적용한다. profile에 없는 다른 framework 규칙을 추론해 추가하지 않는다.
+
 ## 3. 기존 문서 마이그레이션
 
 ```bash
