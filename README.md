@@ -12,7 +12,7 @@
 | `code-review` | `코드리뷰` | fixed point부터 `HEAD`와 현재 작업트리까지 Standards와 Spec을 병렬 리뷰한다. |
 | `feature-flow-review` | `기능플로우리뷰` | 다단계 기능의 분기, 상태 전이, 외부 연동을 정리한다. |
 | `api-design-review` | `API리뷰` | 확정된 플로우를 API 엔드포인트와 edge case로 정리한다. |
-| `project-context` | `프로젝트 컨텍스트 세팅` | source-grounded 프로젝트 문서를 생성·갱신·검증한다. |
+| `project-context` | `프로젝트 컨텍스트 세팅` | source-grounded 프로젝트 문서와 compact 변경 이력을 생성·갱신·검증한다. |
 | `solution-capture` | `해결기록` | 확인된 해결 지식을 `docs/solutions/`에 기록한다. |
 | `skill-quality-review` | `스킬검증` | 현재 활성 skill 전체를 감사하고 위험하거나 지정한 skill을 심층 검증한다. |
 

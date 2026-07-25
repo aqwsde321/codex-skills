@@ -165,6 +165,10 @@ from project_context_graph import (  # noqa: E402
     collect_semantic_relationships,
     page_content_hashes,
 )
+from project_context_history import (  # noqa: E402
+    DEFAULT_HISTORY,
+    render_history_update,
+)
 from project_context_safety import (  # noqa: E402
     atomic_write_bytes,
     atomic_write_text,
@@ -405,6 +409,7 @@ def finalize_context(
     require_expected_path("primary context document", doc_rel, DEFAULT_DOC)
     require_expected_path("metadata path", metadata_rel, DEFAULT_METADATA)
     require_regular_file_or_missing(root, metadata_rel, "metadata path")
+    require_regular_file_or_missing(root, DEFAULT_HISTORY, "history path")
     pinned_source_commit = require_pinned_head(root, source_commit)
     plan_path = root / DEFAULT_TEMP_PLAN
     plan_bytes = snapshot_file_bytes(plan_path)
@@ -459,9 +464,12 @@ def finalize_context(
                 "changed project context must use the pinned source commit"
             )
     metadata_path = root / metadata_rel
+    history_path = root / DEFAULT_HISTORY
     original_metadata = snapshot_file_bytes(metadata_path)
+    original_history = snapshot_file_bytes(history_path)
     plan_deleted = False
     metadata_written = False
+    history_written = False
     original_indexes: dict[str, bytes | None] = {}
     try:
         require_pinned_head(root, pinned_source_commit)
@@ -492,6 +500,31 @@ def finalize_context(
             reviewed_commit_override=pinned_source_commit,
         )
         candidate = preview["candidate"]
+        if not preview["skipped"] and not preview.get("review_only", False):
+            previous_metadata = read_json(metadata_path) or {}
+            changed_docs = sorted(
+                set(current_plan.get("changed_context_pages", []))
+                | set(current_plan.get("changed_context_indexes", []))
+            )
+            if not changed_docs:
+                changed_docs = sorted(
+                    set(candidate.get("pages", []))
+                    | set(candidate.get("indexes", []))
+                )
+            history_markdown = render_history_update(
+                original_history.decode("utf-8") if original_history is not None else None,
+                updated_at=candidate["updated_at"],
+                run_mode=run_mode,
+                previous_reviewed_commit=(
+                    previous_metadata.get("reviewed_commit")
+                    or previous_metadata.get("source_commit")
+                ),
+                reviewed_commit=candidate["reviewed_commit"],
+                changed_docs=changed_docs,
+                source_change_paths=current_plan.get("source_change_paths", []),
+            )
+            atomic_write_text(history_path, history_markdown)
+            history_written = True
         code, messages, warnings = validate(
             root,
             doc_rel,
@@ -517,6 +550,11 @@ def finalize_context(
             )
         require_pinned_head(root, pinned_source_commit)
     except BaseException:
+        if history_written:
+            if original_history is None:
+                history_path.unlink(missing_ok=True)
+            else:
+                atomic_write_bytes(history_path, original_history)
         if metadata_written:
             if original_metadata is None:
                 metadata_path.unlink(missing_ok=True)
@@ -531,6 +569,7 @@ def finalize_context(
     return {
         "finalized": True,
         "metadata_written": metadata_written,
+        "history_written": history_written,
         "review_only": bool(preview.get("review_only")),
         "sync": sync_result,
         "unmapped_resolutions": resolutions,
@@ -816,6 +855,8 @@ def main() -> int:
         else:
             state = "written" if result["metadata_written"] else "unchanged"
             print(f"project context finalized: metadata {state}")
+            history_state = "written" if result["history_written"] else "unchanged"
+            print(f"history: {history_state}")
             counts = result["document_counts"]
             print(format_wiki_document_counts(counts))
             print(f"warnings: {len(result['warnings'])}")

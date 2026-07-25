@@ -154,10 +154,11 @@ finalize 순서:
 4. 전체 context tree에서 index preflight 후 동기화
 5. committed plan의 unmapped·repository coverage·Spring domain resolution 확인
 6. page/source/page·index hash metadata candidate 생성
-7. source link가 고정한 source commit tree에 존재하는지 포함해 candidate 전체 검증
-8. `_plan.md` 안전 삭제 후 metadata 원자 교체
-9. on-disk 최종 검증
+7. 실제 문서 변경이면 compact `HISTORY.md` 항목 생성
+8. source link가 고정한 source commit tree에 존재하는지 포함해 candidate 전체 검증
+9. `_plan.md` 안전 삭제 후 metadata 원자 교체
+10. on-disk 최종 검증
 
-candidate 또는 최종 검증이 실패하면 기존 metadata 기준점을 보존한다. metadata 교체 뒤 실패하면 metadata와 plan을 복구한다.
+candidate 또는 최종 검증이 실패하면 기존 metadata 기준점을 보존한다. 이력 또는 metadata 교체 뒤 실패하면 `HISTORY.md`, metadata, plan을 복구한다.
 
-true no-op은 `_plan.md`를 만들지 않는다. 그래도 agent 안내 확인과 finalize를 실행해 committed source 검토 기준점이 필요한 경우에만 전진시킨다. `반영하지 않은 워크트리 소스`는 그대로 남아 있어도 이 기준점에 포함되지 않는다.
+true no-op은 `_plan.md`와 `HISTORY.md` 항목을 만들지 않는다. 그래도 agent 안내 확인과 finalize를 실행해 committed source 검토 기준점이 필요한 경우에만 전진시킨다. `반영하지 않은 워크트리 소스`는 그대로 남아 있어도 이 기준점에 포함되지 않는다.

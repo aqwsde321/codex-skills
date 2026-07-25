@@ -79,4 +79,7 @@ backlog는 source link와 구체적 사유가 필요하다. 단순히 page budge
 - 긴 commit hash history나 전체 파일 목록
 - source로 확인할 수 없는 추측
 - generated index marker 수동 편집
+- generated `HISTORY.md` 수동 편집
 - source map만 있는 빈 concept page
+
+긴 commit 이력은 홈·concept에 넣지 않는다. helper가 관리하는 `HISTORY.md`의 compact 검토 기준은 예외다.

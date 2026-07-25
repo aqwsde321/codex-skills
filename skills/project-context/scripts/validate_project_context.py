@@ -71,6 +71,10 @@ from project_context_graph import (  # noqa: E402
     collect_semantic_relationships,
     page_content_hashes,
 )
+from project_context_history import (  # noqa: E402
+    DEFAULT_HISTORY,
+    validate_history,
+)
 from project_context_safety import (  # noqa: E402
     canonical_commit_oid,
     context_tree_symlinks,
@@ -92,7 +96,7 @@ DEFAULT_DOC = "docs/project-context.md"
 DEFAULT_DOC_DIR = "docs/project-context"
 DEFAULT_METADATA = "docs/project-context/.metadata.json"
 TEMP_PLAN = "docs/project-context/_plan.md"
-SNAPSHOT_EXCLUDED_PATHS = {DEFAULT_METADATA, TEMP_PLAN}
+SNAPSHOT_EXCLUDED_PATHS = {DEFAULT_METADATA, TEMP_PLAN, DEFAULT_HISTORY}
 MIN_SUBPAGE_BODY_CHARS = 500
 EVIDENCE_HEADING_RE = re.compile(r"^##\s+근거\s*$", re.MULTILINE)
 NEXT_H2_RE = re.compile(r"^##\s+", re.MULTILINE)
@@ -155,6 +159,8 @@ def discover_docs(root: Path, primary_doc: str) -> list[str]:
             if path.is_symlink() or not path.is_file():
                 continue
             rel = path.relative_to(root).as_posix()
+            if rel == DEFAULT_HISTORY:
+                continue
             if rel not in docs:
                 docs.append(rel)
     return docs
@@ -1032,7 +1038,7 @@ def validate(
         require_git_repository(root)
     except ValueError as error:
         return 1, [str(error)], warnings
-    for rel_path in (DEFAULT_DOC, DEFAULT_METADATA, TEMP_PLAN):
+    for rel_path in (DEFAULT_DOC, DEFAULT_METADATA, TEMP_PLAN, DEFAULT_HISTORY):
         symlink = symlink_parent(root, rel_path)
         if symlink:
             errors.append(f"managed path parent must not be a symlink: {symlink}")
@@ -1052,9 +1058,15 @@ def validate(
         errors.append(f"temporary plan must be deleted before finish: {TEMP_PLAN}")
     docs = discover_docs(root, doc_rel)
     docs = [doc for doc in docs if doc != TEMP_PLAN]
+    errors.extend(validate_history(root))
     try:
         ignored_context_paths = git_ignored_paths(
-            root, [*docs, DEFAULT_METADATA]
+            root,
+            [
+                *docs,
+                DEFAULT_METADATA,
+                *([DEFAULT_HISTORY] if (root / DEFAULT_HISTORY).is_file() else []),
+            ],
         )
     except ValueError as error:
         errors.append(str(error))

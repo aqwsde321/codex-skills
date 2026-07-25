@@ -16,6 +16,7 @@ from project_context_agents import (
 )
 from project_context_contract import SCHEMA_VERSION
 from project_context_index import parse_frontmatter
+from project_context_history import DEFAULT_HISTORY
 from project_context_markdown import (
     iter_relative_link_targets as iter_relative_links,
     repo_relative_link_path,
@@ -34,7 +35,7 @@ DEFAULT_DOC_DIR = "docs/project-context"
 DEFAULT_METADATA = "docs/project-context/.metadata.json"
 DEFAULT_TEMP_PLAN = "docs/project-context/_plan.md"
 GIT_ARCHIVE_CHUNK_SIZE = 256
-SNAPSHOT_EXCLUDED_PATHS = {DEFAULT_METADATA, DEFAULT_TEMP_PLAN}
+SNAPSHOT_EXCLUDED_PATHS = {DEFAULT_METADATA, DEFAULT_TEMP_PLAN, DEFAULT_HISTORY}
 PLAN_SENTINEL = "# 프로젝트 컨텍스트 임시 계획"
 LEGACY_PLAN_SENTINELS = ("# Project Context Draft Plan",)
 UNMAPPED_START_MARKER = "<!-- project-context:unmapped:start -->"
@@ -219,6 +220,8 @@ def discover_docs(root: Path, primary_doc: str) -> list[str]:
             if not path.is_file():
                 continue
             rel = path.relative_to(root).as_posix()
+            if rel == DEFAULT_HISTORY:
+                continue
             if rel not in docs:
                 docs.append(rel)
     return docs
@@ -495,7 +498,7 @@ def is_generated_doc_path(path: str) -> bool:
 
 
 def is_generated_metadata_path(path: str) -> bool:
-    return path in {DEFAULT_METADATA, DEFAULT_TEMP_PLAN}
+    return path in {DEFAULT_METADATA, DEFAULT_TEMP_PLAN, DEFAULT_HISTORY}
 
 
 def strip_agent_reference(text: str) -> str:

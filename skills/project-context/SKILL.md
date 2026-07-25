@@ -7,7 +7,7 @@ description: Read existing or explicitly create, refresh, and validate source-gr
 
 ## 목적
 
-저장소의 구조, 주요 흐름, 변경 위험, 검증 방법을 source-grounded 장기 위키로 유지한다. 진입점은 `docs/project-context.md`다. `init`과 `update`에서는 실행 시작 시 고정한 `HEAD`의 committed source가 문서보다 우선한다. helper는 고정한 Git tree 전체를 결정적인 coverage candidate로 나눠 큰 영역 누락을 막고, Spring 저장소에서는 Spring module 범위와 Java/Kotlin 최상위 선언을 사용한 별도 domain candidate로 업무 경계의 독립 문서화를 확인한다. candidate는 전 파일을 문서에 나열하거나 모두 읽었다고 주장하는 장치가 아니다.
+저장소의 구조, 주요 흐름, 변경 위험, 검증 방법을 source-grounded 장기 위키로 유지한다. 진입점은 `docs/project-context.md`고 실제 문서 변경 이력은 `docs/project-context/HISTORY.md`에 자동 기록한다. `init`과 `update`에서는 실행 시작 시 고정한 `HEAD`의 committed source가 문서보다 우선한다. helper는 고정한 Git tree 전체를 결정적인 coverage candidate로 나눠 큰 영역 누락을 막고, Spring 저장소에서는 Spring module 범위와 Java/Kotlin 최상위 선언을 사용한 별도 domain candidate로 업무 경계의 독립 문서화를 확인한다. candidate는 전 파일을 문서에 나열하거나 모두 읽었다고 주장하는 장치가 아니다.
 
 이 스킬은 외부 문서화 서비스나 코드 인덱서를 설치·설정·호출하지 않는다. 저장소 지침에 지정된 코드 탐색 도구만 사용한다.
 
@@ -69,6 +69,7 @@ plan의 `project_profile.id`가 `spring`이면 계획 해석과 source 조사 �
 - 모든 repository coverage candidate는 `## 근거` source가 있는 documented, 홈 backlog 근거가 있는 backlog, 구체적 이유가 있는 ignored 중 하나로 plan에서 해소한다.
 - Spring domain candidate는 후보별 전용 concept, 홈 backlog 근거, 구체적 ignore 중 하나로 해소한다. 하나의 concept로 여러 후보를 완료 처리하지 않는다.
 - page·area index hash, source map, generated index는 현재 파일과 일치해야 한다.
+- `HISTORY.md`는 helper만 갱신하며 일반 탐색·index·content hash 대상이 아니다. 실제 문서 변경 run만 최신순 항목을 추가하고 no-op은 건드리지 않는다.
 - warning은 보고 대상이다. error 또는 non-zero exit는 완료 실패다.
 
 ## 실행 순서
@@ -84,7 +85,7 @@ plan의 `project_profile.id`가 `spring`이면 계획 해석과 source 조사 �
 5. 문서 변경 run만 `_plan.md` 생성
 6. 영향 page와 필요한 1-hop 후보 조사·작성
 7. agent 안내 갱신
-8. finalize로 index·resolution·metadata 원자 확정
+8. finalize로 index·resolution·변경 이력·metadata 원자 확정
 9. 최종 validator 실행
 
 미커밋 source는 계획·조사·문서 근거에서 제외하고 plan의 `반영하지 않은 워크트리 소스`로 보고한다. 이전 `reviewed_commit` 이후 고정한 `HEAD`까지의 모든 커밋은 증분 검토 범위다. 현재 project-context 문서는 dirty여도 관리 대상으로 갱신한다. true `no-op`은 문서와 `_plan.md`를 만들지 않지만 agent 안내 확인과 review 기준점 확정은 수행한다.
@@ -97,7 +98,7 @@ plan의 `project_profile.id`가 `spring`이면 계획 해석과 source 조사 �
 - `sync-index`: 전체 tree를 읽고 누락 area index와 stale marker만 갱신
 - `coverage-members`: pinned `HEAD`의 특정 bounded candidate만 펼치는 read-only 조사 명령
 - `domain-members`: pinned `HEAD`의 특정 Spring domain candidate만 펼치는 read-only 조사 명령
-- `finalize`: Git lineage와 plan resolution 확인, candidate metadata 검증, plan 삭제, metadata 원자 교체, 최종 검증
+- `finalize`: Git lineage와 plan resolution 확인, 실제 문서 변경 이력 추가, candidate metadata 검증, plan 삭제, metadata 원자 교체, 최종 검증
 - `record`: 저수준 호환 명령. 정상 스킬 run은 `finalize` 사용
 - `validate_project_context.py`: 현재 on-disk 최종 상태 검증
 
@@ -112,6 +113,7 @@ helper의 managed path override는 허용하지 않는다. 실패를 우회해 m
 - Spring domain candidate가 모두 해소됨
 - foreign-history context 또는 미검토 local-only context 혼합이 없음
 - `_plan.md`가 없음
+- 실제 문서 변경이면 generated `HISTORY.md` 항목이 추가되고 no-op이면 이력이 불변
 - metadata schema, Git 기준점, source map, page·area index hash, 전체 content hash가 current
 - top-level agent marker가 current
 - 최종 validator exit 0
@@ -123,6 +125,7 @@ helper의 managed path override는 허용하지 않는다. 실패를 우회해 m
 문서 개수는 finalize·validator 출력의 `home`, `concepts`, `area indexes`, `documents`를 그대로 사용한다. metadata의 `pages`는 홈과 concept의 합계이므로 `pages`를 concept 수로 보고하지 않는다.
 
 - 홈과 갱신한 concept page
+- 변경 이력 추가 여부
 - 생성·갱신한 area index
 - agent 안내 변경 여부
 - shared 또는 local-only 지속성 상태

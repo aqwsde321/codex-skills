@@ -5,13 +5,14 @@
 ```text
 docs/project-context.md
 docs/project-context/
+├── HISTORY.md
 ├── <area>/
 │   ├── index.md
 │   └── <concept>.md
 └── .metadata.json
 ```
 
-`_plan.md`는 write run 중에만 존재하는 임시 파일이다. 홈, 모든 `index.md`, `_plan.md`를 제외한 Markdown 문서는 concept page다. concept를 세 단계 이상 중첩하거나 `docs/project-context/` 바로 아래에 평면 page를 두지 않는다.
+`HISTORY.md`는 helper가 실제 문서 변경 run을 최신순으로 누적하는 generated 이력이다. 일반 위키 탐색, area index, concept 수, metadata `pages`·`indexes`, `content_hash`에서 제외한다. `_plan.md`는 write run 중에만 존재하는 임시 파일이다. 홈, 모든 `index.md`, `HISTORY.md`, `_plan.md`를 제외한 Markdown 문서는 concept page다. concept를 세 단계 이상 중첩하거나 `docs/project-context/` 바로 아래에 평면 page를 두지 않는다.
 
 area 이름은 architecture, workflow, domain 같은 고정 enum이 아니다. 저장소의 실제 소유권과 탐색 경계를 따른다. concept가 없는 area와 index는 만들지 않는다.
 
@@ -121,3 +122,7 @@ semantic graph는 concept 본문 링크만 사용한다. 홈·area index navigat
 `pages`는 홈과 concept, `indexes`는 area index다. `doc_sources`와 `doc_hashes` key는 `pages`와 정확히 같고 `index_hashes` key는 `indexes`와 정확히 같아야 한다. `source_commit`과 `reviewed_commit`은 mutable ref나 short SHA가 아닌 canonical full object ID다.
 
 coverage와 Spring domain candidate resolution은 metadata의 `reviewed_commit` tree에 고정한다. 본문이 설명하는 기준점은 `source_commit`이며, no-op review로 본문을 바꾸지 않아도 검토 기준은 `reviewed_commit`까지 전진할 수 있다.
+
+## 변경 이력
+
+finalize는 문서 본문 또는 generated index가 실제로 달라진 `init`·`update`에만 `HISTORY.md` 항목을 추가한다. 항목에는 실행 시각, 이전·현재 검토 commit, 변경 문서, committed source 변경 경로를 기록한다. 경로는 항목별 최대 12개만 표시하고 나머지는 개수로 요약한다. metadata 보정과 no-op 검토에서는 생성하거나 수정하지 않는다. 이 파일은 helper 전용이므로 직접 작성하지 않는다.

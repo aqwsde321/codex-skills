@@ -4435,6 +4435,168 @@ read_when: 주문 처리 동작을 변경할 때
         self.assertTrue(result["finalized"])
         self.assertFalse(result["metadata_written"])
         self.assertFalse((self.root / project_context_update.DEFAULT_TEMP_PLAN).exists())
+        self.assertFalse((self.root / project_context_update.DEFAULT_HISTORY).exists())
+
+    def test_finalize_records_history_only_for_changed_documentation(self):
+        context = self.write_context()
+        self.record_and_commit_context("docs: add context")
+        previous_metadata = json.loads(
+            (self.root / project_context_update.DEFAULT_METADATA).read_text(
+                encoding="utf-8"
+            )
+        )
+        before_hash = project_context_update.docs_content_hash(
+            self.root,
+            project_context_update.discover_docs(
+                self.root, project_context_update.DEFAULT_DOC
+            ),
+        )
+        (self.root / "app.py").write_text("print('changed')\n", encoding="utf-8")
+        self.git("add", "app.py")
+        self.git("commit", "-m", "change app")
+        current_head = self.git("rev-parse", "HEAD")
+        plan = project_context_update.build_plan(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+        )
+        project_context_update.write_temp_plan(
+            self.root, project_context_update.DEFAULT_TEMP_PLAN, plan
+        )
+        context.write_text(
+            project_context_update.set_frontmatter_field(
+                context.read_text(encoding="utf-8"),
+                "source_commit",
+                current_head,
+            ).replace(
+                "- 초기 문서 생성.",
+                "- 출력 동작 변경을 반영함.",
+            ),
+            encoding="utf-8",
+        )
+
+        result = project_context_update.finalize_context(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+            "update",
+            True,
+            before_hash,
+            source_commit=current_head,
+        )
+
+        history_path = self.root / project_context_update.DEFAULT_HISTORY
+        history = history_path.read_text(encoding="utf-8")
+        metadata = json.loads(
+            (self.root / project_context_update.DEFAULT_METADATA).read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertTrue(result["history_written"])
+        self.assertIn("# 프로젝트 컨텍스트 변경 이력", history)
+        self.assertIn("## ", history)
+        self.assertIn(" · update", history)
+        self.assertIn(previous_metadata["reviewed_commit"][:9], history)
+        self.assertIn(current_head[:9], history)
+        self.assertIn("`docs/project-context.md`", history)
+        self.assertIn("`app.py`", history)
+        self.assertNotIn(project_context_update.DEFAULT_HISTORY, metadata["pages"])
+        self.assertNotIn(project_context_update.DEFAULT_HISTORY, metadata["indexes"])
+        self.assertNotIn(
+            project_context_update.DEFAULT_HISTORY,
+            project_context_update.discover_docs(
+                self.root, project_context_update.DEFAULT_DOC
+            ),
+        )
+
+        history_before_noop = history_path.read_bytes()
+        noop = project_context_update.finalize_context(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+            "update",
+            True,
+            project_context_update.docs_content_hash(
+                self.root,
+                project_context_update.discover_docs(
+                    self.root, project_context_update.DEFAULT_DOC
+                ),
+            ),
+            source_commit=current_head,
+        )
+        self.assertFalse(noop["history_written"])
+        self.assertEqual(history_path.read_bytes(), history_before_noop)
+
+    def test_finalize_rolls_back_history_after_final_validation_failure(self):
+        context = self.write_context()
+        self.record_and_commit_context("docs: add context")
+        metadata_path = self.root / project_context_update.DEFAULT_METADATA
+        original_metadata = metadata_path.read_bytes()
+        before_hash = project_context_update.docs_content_hash(
+            self.root,
+            project_context_update.discover_docs(
+                self.root, project_context_update.DEFAULT_DOC
+            ),
+        )
+        (self.root / "app.py").write_text("print('changed')\n", encoding="utf-8")
+        self.git("add", "app.py")
+        self.git("commit", "-m", "change app")
+        current_head = self.git("rev-parse", "HEAD")
+        plan_path = project_context_update.write_temp_plan(
+            self.root,
+            project_context_update.DEFAULT_TEMP_PLAN,
+            project_context_update.build_plan(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+            ),
+        )
+        original_plan = plan_path.read_bytes()
+        context.write_text(
+            project_context_update.set_frontmatter_field(
+                context.read_text(encoding="utf-8"),
+                "source_commit",
+                current_head,
+            ).replace("- 초기 문서 생성.", "- 출력 동작 변경을 반영함."),
+            encoding="utf-8",
+        )
+
+        with mock.patch(
+            "validate_project_context.validate",
+            side_effect=[
+                (0, ["candidate valid"], []),
+                (1, ["forced final failure"], []),
+            ],
+        ):
+            with self.assertRaisesRegex(ValueError, "forced final failure"):
+                project_context_update.finalize_context(
+                    self.root,
+                    project_context_update.DEFAULT_DOC,
+                    project_context_update.DEFAULT_METADATA,
+                    "update",
+                    True,
+                    before_hash,
+                    source_commit=current_head,
+                )
+
+        self.assertFalse((self.root / project_context_update.DEFAULT_HISTORY).exists())
+        self.assertEqual(metadata_path.read_bytes(), original_metadata)
+        self.assertEqual(plan_path.read_bytes(), original_plan)
+
+    def test_validator_rejects_unmanaged_history_content(self):
+        self.write_context()
+        self.record()
+        history_path = self.root / "docs" / "project-context" / "HISTORY.md"
+        history_path.write_text("# My Notes\n", encoding="utf-8")
+
+        code, messages, _ = validate_project_context.validate(
+            self.root, validate_project_context.DEFAULT_DOC
+        )
+
+        self.assertEqual(code, 1)
+        self.assertTrue(
+            any("history marker" in message for message in messages), messages
+        )
 
     def test_finalize_keeps_plan_and_metadata_when_candidate_is_invalid(self):
         context = self.write_context()
@@ -6706,6 +6868,7 @@ read_when: 주문 처리 동작을 변경할 때
         self.assertIn(
             "project context finalized: metadata unchanged", completed.stdout
         )
+        self.assertIn("history: unchanged", completed.stdout)
 
     def test_finalize_cli_requires_pinned_source_commit(self):
         self.write_context()
@@ -6763,6 +6926,7 @@ read_when: 주문 처리 동작을 변경할 때
         )
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("history: written", completed.stdout)
         self.assertIn("home: 1", completed.stdout)
         self.assertIn("concepts: 2", completed.stdout)
         self.assertIn("area indexes: 2", completed.stdout)

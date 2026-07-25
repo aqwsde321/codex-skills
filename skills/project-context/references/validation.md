@@ -12,6 +12,7 @@ exit 0만 완료다. warning은 보고하지만 완료를 막지 않는다. erro
 
 - managed path와 parent가 symlink가 아님
 - `_plan.md` 없음
+- `HISTORY.md`가 있으면 generated marker·preamble·entry 형식이 유효함
 - 홈과 metadata 존재
 - schema v2, current generator version
 - 홈과 metadata의 canonical full `source_commit`, metadata `reviewed_commit`과 올바른 ancestry
@@ -54,9 +55,9 @@ Spring domain 검증도 `reviewed_commit` tree에서 후보를 다시 만든다.
 
 ## 최종 확정 실패 처리
 
-candidate validation 실패 시 generated index, metadata, plan을 실행 전 상태로 복구한다. 문제를 수정하고 같은 snapshot 기준으로 finalize를 다시 실행한다.
+candidate validation 실패 시 generated index, `HISTORY.md`, metadata, plan을 실행 전 상태로 복구한다. 문제를 수정하고 같은 snapshot 기준으로 finalize를 다시 실행한다.
 
-최종 on-disk validation 실패 시 helper가 generated index, 이전 metadata, 삭제한 plan을 모두 실행 전 상태로 복구한다. 문제를 수정한 뒤 다시 finalize한다.
+최종 on-disk validation 실패 시 helper가 generated index, `HISTORY.md`, 이전 metadata, 삭제한 plan을 모두 실행 전 상태로 복구한다. 문제를 수정한 뒤 다시 finalize한다.
 
 ## 안전 경계 검증
 
@@ -65,6 +66,7 @@ helper는 고정 경로만 쓴다.
 - `docs/project-context.md`
 - `docs/project-context/`
 - `docs/project-context/.metadata.json`
+- `docs/project-context/HISTORY.md`
 - `docs/project-context/_plan.md`
 - top-level agent marker
 
