@@ -1154,7 +1154,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
             ],
         )
 
-    def test_spring_domain_inventory_splits_persistence_entities_and_ignores_helpers(self):
+    def test_spring_domain_inventory_splits_entities_without_helper_candidates(self):
         entrypoint = "src/main/java/com/acme/AppApplication.java"
         paths_and_types = {
             entrypoint: ("AppApplication",),
@@ -1206,7 +1206,68 @@ read_when: 실행 흐름 변경 또는 동작 검증
                 "src/main/java/com/acme/persistence/jpa/CustomerEntity.java",
                 "src/main/java/com/acme/persistence/Invoice.java",
                 "src/main/java/com/acme/persistence/mongo/Catalog.java",
+                "src/main/java/com/acme/persistence/OrderMapper.java",
             },
+        )
+
+    def test_spring_domain_inventory_keeps_prefixed_persistence_entities_separate(self):
+        entrypoint = "src/main/java/com/acme/AppApplication.java"
+        paths_and_types = {
+            entrypoint: ("AppApplication",),
+            "src/main/java/com/acme/persistence/jpa/CustomerEntity.java": (
+                "CustomerEntity",
+            ),
+            "src/main/java/com/acme/persistence/jpa/CustomerAddressEntity.java": (
+                "CustomerAddressEntity",
+            ),
+        }
+
+        candidates = project_context_domain.build_spring_domain_candidates(
+            list(paths_and_types),
+            [entrypoint],
+            declared_types=paths_and_types,
+        )
+
+        self.assertEqual(
+            [candidate["id"] for candidate in candidates],
+            [
+                "spring-domain:business:customer",
+                "spring-domain:business:customer-address",
+            ],
+        )
+
+    def test_spring_domain_inventory_attaches_persistence_helpers_to_existing_entity(self):
+        entrypoint = "src/main/java/com/acme/AppApplication.java"
+        paths_and_types = {
+            entrypoint: ("AppApplication",),
+            "src/main/java/com/acme/persistence/OrderEntity.java": (
+                "OrderEntity",
+            ),
+            "src/main/java/com/acme/persistence/OrderMapper.java": (
+                "OrderMapper",
+            ),
+            "src/main/java/com/acme/persistence/OrderUtils.java": (
+                "OrderUtils",
+            ),
+        }
+
+        candidates = project_context_domain.build_spring_domain_candidates(
+            list(paths_and_types),
+            [entrypoint],
+            declared_types=paths_and_types,
+        )
+
+        self.assertEqual(
+            [candidate["id"] for candidate in candidates],
+            ["spring-domain:business:order"],
+        )
+        self.assertEqual(
+            candidates[0]["member_paths"],
+            (
+                "src/main/java/com/acme/persistence/OrderEntity.java",
+                "src/main/java/com/acme/persistence/OrderMapper.java",
+                "src/main/java/com/acme/persistence/OrderUtils.java",
+            ),
         )
 
     def test_spring_domain_inventory_excludes_annotated_application_when_filename_differs(self):

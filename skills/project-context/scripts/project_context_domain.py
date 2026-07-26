@@ -384,16 +384,6 @@ def _domain_type_family_key(
     return _entity_key(stem, scope_prefixes)
 
 
-def _is_persistence_technical_type(
-    relative_package: tuple[str, ...], stem: str
-) -> bool:
-    normalized = {_normalize_segment(part) for part in relative_package}
-    return bool(
-        normalized & {"entity", "jpa", "mongo", "mongodb", "persistence"}
-        and any(stem.endswith(suffix) for suffix in PERSISTENCE_TECHNICAL_SUFFIXES)
-    )
-
-
 def _candidate_identity(
     relative_package: tuple[str, ...],
     stem: str,
@@ -439,19 +429,21 @@ def _candidate_identity(
                 break
     if not key and allow_type_fallback:
         key = _boundary_key(stem, category, scope_prefixes) or ""
-    if not key:
-        key = (
-            _entrypoint_key(stem, scope_prefixes) if allow_type_fallback else None
-        ) or (
-            _domain_type_family_key(
-                raw_normalized,
-                stem,
-                scope_prefixes,
-                is_entity=is_entity,
-            )
-            if allow_type_fallback
-            else ""
+    if not key and allow_type_fallback:
+        entrypoint_key = _entrypoint_key(stem, scope_prefixes)
+        family_key = _domain_type_family_key(
+            raw_normalized,
+            stem,
+            scope_prefixes,
+            is_entity=is_entity,
         )
+        if family_key and (
+            is_entity or stem.endswith("Entity") or entrypoint_key is None
+        ):
+            key = family_key
+            origin = "entity"
+        else:
+            key = entrypoint_key or family_key or ""
     if not key and category != "business":
         key = category
         origin = "boundary"
@@ -617,9 +609,7 @@ def build_spring_domain_candidates(
                 boundary_fallbacks=boundary_fallbacks,
             )
             if identity is None:
-                if allow_type_fallback and not _is_persistence_technical_type(
-                    relative, type_name
-                ):
+                if allow_type_fallback:
                     unidentified.append(
                         (path, module_root, source_root, relative, type_name)
                     )
