@@ -221,6 +221,13 @@ PERSISTENCE_TECHNICAL_SUFFIXES = (
     "Utils",
     "Util",
 )
+PERSISTENCE_CONTAINER_SEGMENTS = {
+    "entity",
+    "jpa",
+    "mongo",
+    "mongodb",
+    "persistence",
+}
 
 
 def _top_level_type_declarations(
@@ -373,8 +380,7 @@ def _domain_type_family_key(
     is_entity: bool,
 ) -> str | None:
     persistence_family = bool(
-        set(raw_normalized)
-        & {"domain", "entity", "jpa", "mongo", "mongodb", "persistence"}
+        set(raw_normalized) & ({"domain"} | PERSISTENCE_CONTAINER_SEGMENTS)
     )
     if not is_entity and (
         not persistence_family
@@ -438,7 +444,12 @@ def _candidate_identity(
             is_entity=is_entity,
         )
         if family_key and (
-            is_entity or stem.endswith("Entity") or entrypoint_key is None
+            is_entity
+            or stem.endswith("Entity")
+            or (
+                entrypoint_key is None
+                and bool(set(raw_normalized) & PERSISTENCE_CONTAINER_SEGMENTS)
+            )
         ):
             key = family_key
             origin = "entity"
@@ -670,16 +681,15 @@ def build_spring_domain_candidates(
                 _, category, key = parents[-1]
         return module_root, category, key
 
-    normalized_identified = [
-        (
-            path,
-            module_root,
-            source_root,
-            canonical_identity(module_root, category, key, origin),
-            signal,
+    normalized_identified = []
+    business_entity_identities = set()
+    for path, module_root, source_root, (category, key, origin), signal in identified:
+        identity = canonical_identity(module_root, category, key, origin)
+        normalized_identified.append(
+            (path, module_root, source_root, identity, signal)
         )
-        for path, module_root, source_root, (category, key, origin), signal in identified
-    ]
+        if category == "business" and origin == "entity":
+            business_entity_identities.add(identity)
 
     normalized_identities = {
         identity for _, _, _, identity, _ in normalized_identified
@@ -693,16 +703,30 @@ def build_spring_domain_candidates(
         scope_prefixes = [
             segment for segment in raw_relative if segment in SCOPE_SEGMENTS
         ]
-        stem_key = _entity_key(stem, scope_prefixes)
+        helper_key = (
+            _type_key(stem, PERSISTENCE_TECHNICAL_SUFFIXES, scope_prefixes)
+            if set(raw_relative) & PERSISTENCE_CONTAINER_SEGMENTS
+            else None
+        )
+        stem_key = helper_key or _entity_key(stem, scope_prefixes)
         matches = sorted(
             (
                 identity
-                for identity in normalized_identities
+                for identity in (
+                    business_entity_identities
+                    if helper_key is not None
+                    else normalized_identities
+                )
                 if identity[0] == module_root
                 and (
                     stem_key == identity[2]
-                    or stem_key.startswith(identity[2] + "-")
-                    or stem_key.endswith("-" + identity[2])
+                    or (
+                        helper_key is None
+                        and (
+                            stem_key.startswith(identity[2] + "-")
+                            or stem_key.endswith("-" + identity[2])
+                        )
+                    )
                 )
             ),
             key=lambda item: (len(item[2]), item[1], item[2]),
