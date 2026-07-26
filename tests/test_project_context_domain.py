@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import subprocess
 import sys
-import tempfile
-import unittest
 from pathlib import Path
 from unittest import mock
+
+from tests.project_context_test_case import ProjectContextGitTestCase
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -17,42 +16,7 @@ import project_context_domain  # noqa: E402
 import project_context_profile  # noqa: E402
 
 
-class ProjectContextDomainTest(unittest.TestCase):
-    def setUp(self):
-        self.temporary_directory = tempfile.TemporaryDirectory()
-        self.root = Path(self.temporary_directory.name) / "repo"
-        self.root.mkdir()
-        self.root = self.root.resolve()
-        self.git("init")
-        self.git("config", "user.name", "Codex")
-        self.git("config", "user.email", "codex@example.invalid")
-        (self.root / "README.md").write_text("# Fixture\n", encoding="utf-8")
-        (self.root / "app.py").write_text("print('hello')\n", encoding="utf-8")
-        self.git("add", "README.md", "app.py")
-        self.git("commit", "-m", "init fixture")
-
-    def tearDown(self):
-        self.temporary_directory.cleanup()
-
-    def git(self, *args):
-        completed = subprocess.run(
-            ["git", *args],
-            cwd=self.root,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        return completed.stdout.strip()
-
-    def commit_files(self, files, message):
-        for rel_path, content in files.items():
-            path = self.root / rel_path
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
-        self.git("add", *files)
-        self.git("commit", "-m", message)
-        return self.git("rev-parse", "HEAD")
-
+class ProjectContextDomainTest(ProjectContextGitTestCase):
     def test_spring_domain_inventory_groups_feature_and_layer_packages(self):
         entrypoint = "src/main/java/com/example/ExampleApplication.java"
         paths = [
@@ -814,6 +778,55 @@ class ProjectContextDomainTest(unittest.TestCase):
                 "src/main/java/com/acme/persistence/order/OrderUtils.java",
             ),
         )
+
+    def test_spring_domain_inventory_prioritizes_boundaries_inside_persistence(self):
+        entrypoint = "src/main/java/com/acme/AppApplication.java"
+        paths_and_types = {
+            entrypoint: ("AppApplication",),
+            "src/main/java/com/acme/batch/persistence/InvoiceJobConfiguration.java": (
+                "InvoiceJobConfiguration",
+            ),
+            "src/main/java/com/acme/security/persistence/TokenAuthenticationConverter.java": (
+                "TokenAuthenticationConverter",
+            ),
+            "src/main/java/com/acme/persistence/PayoutConfiguration.java": (
+                "PayoutConfiguration",
+            ),
+        }
+
+        candidates = project_context_domain.build_spring_domain_candidates(
+            list(paths_and_types),
+            [entrypoint],
+            declared_types=paths_and_types,
+            module_capabilities={"": frozenset({"batch"})},
+        )
+
+        self.assertEqual(
+            {candidate["id"] for candidate in candidates},
+            {
+                "spring-domain:batch:invoice",
+                "spring-domain:batch:payout",
+                "spring-domain:security:token",
+            },
+        )
+
+    def test_spring_domain_inventory_uses_full_package_for_library_helpers(self):
+        paths_and_types = {
+            "src/main/java/com/acme/persistence/order/OrderMapper.java": (
+                "OrderMapper",
+            ),
+            "src/main/java/com/acme/persistence/customer/CustomerUtils.java": (
+                "CustomerUtils",
+            ),
+        }
+
+        candidates = project_context_domain.build_spring_domain_candidates(
+            list(paths_and_types),
+            [],
+            declared_types=paths_and_types,
+        )
+
+        self.assertEqual(candidates, [])
 
     def test_spring_domain_inventory_excludes_annotated_application_when_filename_differs(self):
         source_commit = self.commit_files(

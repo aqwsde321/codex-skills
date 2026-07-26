@@ -401,21 +401,27 @@ def _entity_key(stem: str, scope_prefixes: list[str]) -> str | None:
 
 
 def _persistence_type_role(
+    source_package: tuple[str, ...],
     relative_package: tuple[str, ...],
     stem: str,
     *,
     is_annotated_entity: bool,
 ) -> PersistenceTypeRole:
-    normalized = [
+    source_normalized = {
+        segment
+        for part in source_package
+        if (segment := _normalize_segment(part))
+    }
+    relative_normalized = [
         segment
         for part in relative_package
         if (segment := _normalize_segment(part))
     ]
     scope_prefixes = [
-        segment for segment in normalized if segment in SCOPE_SEGMENTS
+        segment for segment in relative_normalized if segment in SCOPE_SEGMENTS
     ]
     in_persistence_container = bool(
-        set(normalized) & PERSISTENCE_CONTAINER_SEGMENTS
+        source_normalized & PERSISTENCE_CONTAINER_SEGMENTS
     )
     helper_key = (
         _type_key(stem, PERSISTENCE_TECHNICAL_SUFFIXES, scope_prefixes)
@@ -676,11 +682,28 @@ def build_spring_domain_candidates(
                 & annotations_by_type.get(type_name, frozenset())
             )
             role = _persistence_type_role(
+                package,
                 relative,
                 type_name,
                 is_annotated_entity=is_annotated_entity,
             )
-            if allow_type_fallback and role.helper_key is not None:
+            classification = _candidate_identity(
+                relative,
+                type_name,
+                allow_type_fallback=allow_type_fallback,
+                entity_derived=role.entity_derived,
+                boundary_fallbacks=boundary_fallbacks,
+            )
+            boundary_type = bool(
+                classification is not None
+                and classification.category in {"batch", "security"}
+                and classification.key_origin == "type"
+            )
+            if (
+                allow_type_fallback
+                and role.helper_key is not None
+                and not boundary_type
+            ):
                 unidentified.append(
                     SupportingMember(
                         path,
@@ -692,13 +715,6 @@ def build_spring_domain_candidates(
                     )
                 )
                 continue
-            classification = _candidate_identity(
-                relative,
-                type_name,
-                allow_type_fallback=allow_type_fallback,
-                entity_derived=role.entity_derived,
-                boundary_fallbacks=boundary_fallbacks,
-            )
             if classification is None:
                 if allow_type_fallback:
                     unidentified.append(

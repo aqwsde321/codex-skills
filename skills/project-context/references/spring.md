@@ -20,7 +20,8 @@ plan의 `project_profile.id`가 `spring`일 때만 읽는다. Spring 지식을 �
 - `api/vN`, `service/impl` 같은 기술 container가 후보 key가 되지 않았는지 확인한다. batch·security도 하나로 강제 합치지 않고 실제 업무 key를 유지한다.
 - `Client`, `Gateway`, `Connector`, `Adapter` 최상위 선언은 package 업무 key보다 우선하는 외부 연동 후보로 확인한다.
 - batch configuration·tasklet, security provider·converter·filter는 기술 container보다 type 이름의 업무 key를 우선한다. batch capability는 해당 module manifest 범위에서만 flat configuration fallback에 사용한다.
-- `jpa`·`mongo`는 persistence 기술 container로 처리한다. entity suffix, suffixless persistence type, `@Entity`·`@Document` 선언은 type별 후보로 유지하고 일반 `domain` package type은 기존 업무 family로 묶는다. configuration·utility·mapper는 하위 업무 package보다 먼저 helper로 분류해 독립 후보 생성을 막고, 동일 module의 exact-key business entity가 있으면 supporting member로 연결한다.
+- `jpa`·`mongo`는 full source package 기준 persistence 기술 container로 처리한다. 후보 key·scope는 profile-relative package를 사용한다. entity suffix, suffixless persistence type, `@Entity`·`@Document` 선언은 type별 후보로 유지하고 일반 `domain` package type은 기존 업무 family로 묶는다.
+- persistence configuration·utility·mapper는 독립 후보 생성을 막고 동일 module의 exact-key business entity가 있으면 supporting member로 연결한다. batch·security boundary suffix와 batch capability fallback은 helper 분류보다 우선한다.
 - entrypoint 파일에서는 실제 `@SpringBootApplication` 선언만 제외하며 같은 파일의 다른 최상위 선언은 서로 다른 후보가 될 수 있다.
 - root가 아닌 Spring module 후보 ID는 처음부터 module qualifier를 포함한다. 같은 domain 이름의 sibling module이 나중에 추가되어도 기존 후보 ID가 바뀌지 않으며, module별 후보를 각각 검토한다.
 - 경로 기반 heuristic이 하나의 업무를 잘못 분리하거나 기술 묶음을 후보로 만든 경우 억지 concept를 만들지 않는다. source 근거로 판단한 구체적 이유를 backlog 또는 ignored resolution에 남긴다.
