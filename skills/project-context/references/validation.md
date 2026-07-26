@@ -12,7 +12,7 @@ exit 0만 완료다. warning은 보고하지만 완료를 막지 않는다. erro
 
 - managed path와 parent가 symlink가 아님
 - `_plan.md` 없음
-- `HISTORY.md`가 있으면 generated marker·preamble·entry 형식이 유효함
+- metadata `history_hash`와 `HISTORY.md` 존재·내용이 일치하고 generated marker·preamble·전체 entry 형식이 유효함
 - 홈과 metadata 존재
 - schema v2, current generator version
 - 홈과 metadata의 canonical full `source_commit`, metadata `reviewed_commit`과 올바른 ancestry
@@ -31,6 +31,7 @@ exit 0만 완료다. warning은 보고하지만 완료를 막지 않는다. erro
 - repo 밖 링크, absolute host path, broken internal link 없음
 - private key, access key, secret-looking assignment 없음
 - basename이 `.env`로 끝나는 credential 후보가 coverage·domain inventory에 없음
+- top-level `vendor/`, `vendored/`, `third_party/`, `third-party/` dependency tree가 coverage·domain inventory에 없음
 - metadata `pages`, `indexes`, `doc_sources`, `doc_hashes`, `index_hashes`, `content_hash`가 현재 tree와 일치
 - unmapped resolution 구조와 reason 유효
 - coverage version과 `reviewed_commit` tree의 candidate ID·membership fingerprint가 일치하고 모든 resolution이 근거와 함께 해소됨

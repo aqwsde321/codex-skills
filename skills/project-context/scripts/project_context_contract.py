@@ -2,9 +2,9 @@ from __future__ import annotations
 
 
 GENERATOR = "project-context"
-GENERATOR_VERSION = "27"
+GENERATOR_VERSION = "28"
 SCHEMA_VERSION = 2
-COVERAGE_VERSION = 1
-DOMAIN_INVENTORY_VERSION = 3
+COVERAGE_VERSION = 2
+DOMAIN_INVENTORY_VERSION = 4
 DOMAIN_PLAN_RESOLUTIONS = frozenset({"pending", "concept", "backlog", "ignored"})
 DOMAIN_RECORDED_RESOLUTIONS = frozenset({"concept", "backlog", "ignored"})

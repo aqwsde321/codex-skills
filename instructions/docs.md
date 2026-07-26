@@ -39,3 +39,4 @@
 - 표는 비교, 필드 정의, 상태 전이에만 사용한다.
 - Mermaid는 흐름이나 상태 전이가 복잡할 때만 사용한다.
 - 오래 남길 문서는 날짜, 관련 파일, 관련 명령, 검증 결과를 포함한다.
+- `project-context`가 생성하는 compact append-only `HISTORY.md` 항목은 예외다. 실행 명령과 검증 규칙은 스킬 문서를 canonical source로 두고 항목마다 반복하지 않는다.

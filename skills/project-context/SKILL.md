@@ -7,7 +7,7 @@ description: Read existing or explicitly create, refresh, and validate source-gr
 
 ## 목적
 
-저장소의 구조, 주요 흐름, 변경 위험, 검증 방법을 source-grounded 장기 위키로 유지한다. 진입점은 `docs/project-context.md`고 실제 문서 변경 이력은 `docs/project-context/HISTORY.md`에 자동 기록한다. `init`과 `update`에서는 실행 시작 시 고정한 `HEAD`의 committed source가 문서보다 우선한다. helper는 고정한 Git tree 전체를 결정적인 coverage candidate로 나눠 큰 영역 누락을 막고, Spring 저장소에서는 Spring module 범위와 Java/Kotlin 최상위 선언을 사용한 별도 domain candidate로 업무 경계의 독립 문서화를 확인한다. candidate는 전 파일을 문서에 나열하거나 모두 읽었다고 주장하는 장치가 아니다.
+저장소의 구조, 주요 흐름, 변경 위험, 검증 방법을 source-grounded 장기 위키로 유지한다. 진입점은 `docs/project-context.md`고 실제 문서 변경 이력은 `docs/project-context/HISTORY.md`에 자동 기록한다. `init`과 `update`에서는 실행 시작 시 고정한 `HEAD`의 committed source가 문서보다 우선한다. helper는 고정한 Git tree 전체에서 credential·generated artifact·top-level vendored dependency를 제외한 파일을 결정적인 coverage candidate로 나눠 큰 영역 누락을 막고, Spring 저장소에서는 Spring module 범위와 Java/Kotlin 최상위 선언을 사용한 별도 domain candidate로 업무 경계의 독립 문서화를 확인한다. candidate는 전 파일을 문서에 나열하거나 모두 읽었다고 주장하는 장치가 아니다.
 
 이 스킬은 외부 문서화 서비스나 코드 인덱서를 설치·설정·호출하지 않는다. 저장소 지침에 지정된 코드 탐색 도구만 사용한다.
 
@@ -69,7 +69,7 @@ plan의 `project_profile.id`가 `spring`이면 계획 해석과 source 조사 �
 - 모든 repository coverage candidate는 `## 근거` source가 있는 documented, 홈 backlog 근거가 있는 backlog, 구체적 이유가 있는 ignored 중 하나로 plan에서 해소한다.
 - Spring domain candidate는 후보별 전용 concept, 홈 backlog 근거, 구체적 ignore 중 하나로 해소한다. 하나의 concept로 여러 후보를 완료 처리하지 않는다.
 - page·area index hash, source map, generated index는 현재 파일과 일치해야 한다.
-- `HISTORY.md`는 helper만 갱신하며 일반 탐색·index·content hash 대상이 아니다. 실제 문서 변경 run만 최신순 항목을 추가하고 no-op은 건드리지 않는다.
+- `HISTORY.md`는 helper만 갱신하며 일반 탐색·index·content hash 대상이 아니다. 실제 문서 변경 run만 최신순 항목을 추가하고 no-op은 건드리지 않는다. metadata의 `history_hash`가 삭제·수동 변경을 차단한다.
 - warning은 보고 대상이다. error 또는 non-zero exit는 완료 실패다.
 
 ## 실행 순서

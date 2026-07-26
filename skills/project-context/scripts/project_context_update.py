@@ -167,6 +167,7 @@ from project_context_graph import (  # noqa: E402
 )
 from project_context_history import (  # noqa: E402
     DEFAULT_HISTORY,
+    history_markdown_hash,
     render_history_update,
 )
 from project_context_safety import (  # noqa: E402
@@ -505,6 +506,14 @@ def finalize_context(
             changed_docs = sorted(
                 set(current_plan.get("changed_context_pages", []))
                 | set(current_plan.get("changed_context_indexes", []))
+                | (
+                    set(previous_metadata.get("pages", []))
+                    - set(candidate.get("pages", []))
+                )
+                | (
+                    set(previous_metadata.get("indexes", []))
+                    - set(candidate.get("indexes", []))
+                )
             )
             if not changed_docs:
                 changed_docs = sorted(
@@ -523,6 +532,7 @@ def finalize_context(
                 changed_docs=changed_docs,
                 source_change_paths=current_plan.get("source_change_paths", []),
             )
+            candidate["history_hash"] = history_markdown_hash(history_markdown)
             atomic_write_text(history_path, history_markdown)
             history_written = True
         code, messages, warnings = validate(

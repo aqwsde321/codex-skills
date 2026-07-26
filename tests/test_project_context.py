@@ -24,6 +24,7 @@ def load_script(name):
 project_context_agents = load_script("project_context_agents")
 project_context_coverage = load_script("project_context_coverage")
 project_context_domain = load_script("project_context_domain")
+project_context_history = load_script("project_context_history")
 project_context_index = load_script("project_context_index")
 project_context_profile = load_script("project_context_profile")
 project_context_update = load_script("project_context_update")
@@ -535,6 +536,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
                 "doc_sources",
                 "doc_hashes",
                 "index_hashes",
+                "history_hash",
                 "unmapped_resolutions",
                 "coverage_version",
                 "coverage_resolutions",
@@ -836,6 +838,75 @@ read_when: 실행 흐름 변경 또는 동작 검증
             ],
         )
 
+    def test_spring_domain_inventory_splits_generic_boundary_types(self):
+        entrypoint = "src/main/java/com/acme/AppApplication.java"
+        paths_and_types = {
+            entrypoint: ("AppApplication",),
+            "src/main/java/com/acme/security/JwtTokenProvider.java": (
+                "JwtTokenProvider",
+            ),
+            "src/main/java/com/acme/security/ApiKeyTokenProvider.java": (
+                "ApiKeyTokenProvider",
+            ),
+            "src/main/java/com/acme/batch/InvoiceConfiguration.java": (
+                "InvoiceConfiguration",
+            ),
+            "src/main/java/com/acme/batch/PayoutConfiguration.java": (
+                "PayoutConfiguration",
+            ),
+        }
+
+        candidates = project_context_domain.build_spring_domain_candidates(
+            list(paths_and_types),
+            [entrypoint],
+            declared_types=paths_and_types,
+        )
+
+        self.assertEqual(
+            [candidate["id"] for candidate in candidates],
+            [
+                "spring-domain:batch:invoice",
+                "spring-domain:batch:payout",
+                "spring-domain:security:api-key",
+                "spring-domain:security:jwt",
+            ],
+        )
+
+    def test_spring_domain_inventory_keeps_business_and_integration_separate(self):
+        entrypoint = "src/main/java/com/acme/AppApplication.java"
+        paths_and_types = {
+            entrypoint: ("AppApplication",),
+            "src/main/java/com/acme/PaymentService.java": ("PaymentService",),
+            "src/main/java/com/acme/PaymentClient.java": ("PaymentClient",),
+        }
+
+        candidates = project_context_domain.build_spring_domain_candidates(
+            list(paths_and_types),
+            [entrypoint],
+            declared_types=paths_and_types,
+        )
+
+        self.assertEqual(
+            [candidate["id"] for candidate in candidates],
+            [
+                "spring-domain:business:payment",
+                "spring-domain:integration:payment",
+            ],
+        )
+
+    def test_spring_domain_inventory_keeps_non_application_declarations_in_entrypoint_file(self):
+        entrypoint = "src/main/kotlin/com/acme/AppApplication.kt"
+        candidates = project_context_domain.build_spring_domain_candidates(
+            [entrypoint],
+            [entrypoint],
+            declared_types={entrypoint: ("AppApplication", "OrderService")},
+        )
+
+        self.assertEqual(
+            [candidate["id"] for candidate in candidates],
+            ["spring-domain:business:order"],
+        )
+
     def test_spring_domain_inventory_scopes_packages_per_module_namespace(self):
         entrypoints = [
             "src/main/java/com/acme/app/AppApplication.java",
@@ -966,13 +1037,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
             [],
         )
 
-        self.assertEqual(
-            [candidate["id"] for candidate in candidates],
-            [
-                "spring-domain:business:customer",
-                "spring-domain:business:order",
-            ],
-        )
+        self.assertEqual(candidates, [])
 
         entrypoint = "src/main/java/com/acme/AppApplication.java"
         application_candidates = project_context_domain.build_spring_domain_candidates(
@@ -983,12 +1048,42 @@ read_when: 실행 흐름 변경 또는 동작 검증
             ],
             [entrypoint],
         )
+        self.assertEqual(application_candidates, [])
+
+    def test_spring_domain_inventory_uses_entity_type_family_without_plain_root_noise(self):
+        source_commit = self.commit_files(
+            {
+                "build.gradle": (
+                    "plugins { id 'org.springframework.boot' version '3.5.0' }\n"
+                ),
+                "src/main/java/com/acme/AppApplication.java": (
+                    "package com.acme;\n"
+                    "@SpringBootApplication class AppApplication {}\n"
+                ),
+                "src/main/java/com/acme/persistence/Order.java": (
+                    "package com.acme.persistence;\n"
+                    "@Entity class Order {}\n"
+                ),
+                "src/main/java/com/acme/Money.java": (
+                    "package com.acme;\nclass Money {}\n"
+                ),
+                "src/main/java/com/acme/Clock.java": (
+                    "package com.acme;\nclass Clock {}\n"
+                ),
+                "src/main/java/com/acme/Address.java": (
+                    "package com.acme;\nclass Address {}\n"
+                ),
+            },
+            "add annotated entity fixture",
+        )
+
+        candidates = project_context_domain.spring_domain_candidates_at_commit(
+            self.root, source_commit
+        )
+
         self.assertEqual(
-            [candidate["id"] for candidate in application_candidates],
-            [
-                "spring-domain:business:customer",
-                "spring-domain:business:order",
-            ],
+            [candidate["id"] for candidate in candidates],
+            ["spring-domain:business:order"],
         )
 
     def test_spring_domain_inventory_preserves_shallow_boundary_packages(self):
@@ -1969,6 +2064,10 @@ read_when: {title} 기능이나 상태 흐름을 변경할 때
             "credentials/token.ts",
             "credentials.xml",
             "frontend/node_modules/pkg/index.js",
+            "vendor/library/src/main/java/org/library/Client.java",
+            "vendored/library/src/main/kotlin/org/library/Adapter.kt",
+            "third_party/library/src/main/java/org/library/Service.java",
+            "third-party/library/src/main/java/org/library/Repository.java",
             "packages/web/dist/bundle.js",
             "private/.secrets/token",
             "private/access-token.txt",
@@ -2011,6 +2110,7 @@ read_when: {title} 기능이나 상태 흐름을 변경할 때
             "src/security/credentials/CredentialService.java",
             "src/security/credentials.proto",
             "src/security/JwtTokenService.java",
+            "src/main/java/com/example/vendor/VendorService.java",
             "storefront/src/main/java/security/ApiKeyFilter.java",
             "src/security/secrets.tf",
             "src/security/token.sql",
@@ -2064,6 +2164,7 @@ read_when: {title} 기능이나 상태 흐름을 변경할 때
                 "src/security/credentials/CredentialService.java",
                 "src/security/credentials.proto",
                 "src/security/JwtTokenService.java",
+                "src/main/java/com/example/vendor/VendorService.java",
                 "storefront/src/main/java/security/ApiKeyFilter.java",
                 "src/security/secrets.tf",
                 "src/security/token.sql",
@@ -4500,6 +4601,10 @@ read_when: 주문 처리 동작을 변경할 때
         self.assertIn(current_head[:9], history)
         self.assertIn("`docs/project-context.md`", history)
         self.assertIn("`app.py`", history)
+        self.assertEqual(
+            metadata["history_hash"],
+            project_context_history.history_content_hash(self.root),
+        )
         self.assertNotIn(project_context_update.DEFAULT_HISTORY, metadata["pages"])
         self.assertNotIn(project_context_update.DEFAULT_HISTORY, metadata["indexes"])
         self.assertNotIn(
@@ -4526,6 +4631,83 @@ read_when: 주문 처리 동작을 변경할 때
         )
         self.assertFalse(noop["history_written"])
         self.assertEqual(history_path.read_bytes(), history_before_noop)
+
+        history_path.write_text(
+            history + "\n## 임의 내용\n\n검증되지 않은 본문.\n",
+            encoding="utf-8",
+        )
+        code, messages, _ = validate_project_context.validate(
+            self.root, validate_project_context.DEFAULT_DOC
+        )
+        self.assertEqual(code, 1)
+        self.assertTrue(
+            any("history" in message.lower() for message in messages), messages
+        )
+
+        history_path.write_bytes(history_before_noop)
+        history_path.unlink()
+        code, messages, _ = validate_project_context.validate(
+            self.root, validate_project_context.DEFAULT_DOC
+        )
+        self.assertEqual(code, 1)
+        self.assertTrue(
+            any("history" in message.lower() for message in messages), messages
+        )
+
+    def test_finalize_history_includes_deleted_context_paths(self):
+        context = self.write_multi_context()
+        project_context_update.sync_context_index(
+            self.root, project_context_update.DEFAULT_DOC
+        )
+        self.record_and_commit_context("docs: add multi-page context")
+        current_head = self.git("rev-parse", "HEAD")
+        before_hash = project_context_update.docs_content_hash(
+            self.root,
+            project_context_update.discover_docs(
+                self.root, project_context_update.DEFAULT_DOC
+            ),
+        )
+        removed_paths = {
+            "docs/project-context/workflows/index.md",
+            "docs/project-context/workflows/overview.md",
+        }
+        for path in removed_paths:
+            (self.root / path).unlink()
+        plan_path = project_context_update.write_temp_plan(
+            self.root,
+            project_context_update.DEFAULT_TEMP_PLAN,
+            project_context_update.build_plan(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+            ),
+        )
+        context.write_text(
+            project_context_update.set_frontmatter_field(
+                context.read_text(encoding="utf-8"),
+                "source_commit",
+                current_head,
+            ),
+            encoding="utf-8",
+        )
+
+        result = project_context_update.finalize_context(
+            self.root,
+            project_context_update.DEFAULT_DOC,
+            project_context_update.DEFAULT_METADATA,
+            "update",
+            True,
+            before_hash,
+            source_commit=current_head,
+        )
+
+        history = (self.root / project_context_update.DEFAULT_HISTORY).read_text(
+            encoding="utf-8"
+        )
+        self.assertTrue(result["history_written"])
+        self.assertFalse(plan_path.exists())
+        for path in removed_paths:
+            self.assertIn(f"`{path}`", history)
 
     def test_finalize_rolls_back_history_after_final_validation_failure(self):
         context = self.write_context()

@@ -136,6 +136,8 @@ BOUNDARY_TYPE_SUFFIXES = {
         "ItemReader",
         "ItemWriter",
         "Tasklet",
+        "Configuration",
+        "Config",
     ),
     "security": (
         "AuthenticationProvider",
@@ -145,6 +147,10 @@ BOUNDARY_TYPE_SUFFIXES = {
         "SecurityConfigurer",
         "SecurityConfiguration",
         "SecurityConfig",
+        "TokenProvider",
+        "Provider",
+        "Configuration",
+        "Config",
         "Filter",
     ),
 }
@@ -155,19 +161,6 @@ HOSTED_NAMESPACE_SEGMENTS = {
     "github",
     "gitlab",
 }
-PLAIN_TYPE_SKIPPED_SUFFIXES = (
-    "Application",
-    "Config",
-    "Configuration",
-    "Dto",
-    "Exception",
-    "Mapper",
-    "Properties",
-    "Request",
-    "Response",
-    "Util",
-    "Utils",
-)
 STRONG_LAYER_SEGMENTS = {
     "controller",
     "dao",
@@ -175,6 +168,7 @@ STRONG_LAYER_SEGMENTS = {
     "entity",
     "job",
     "listener",
+    "persistence",
     "repository",
     "scheduler",
     "service",
@@ -334,18 +328,11 @@ def _entity_key(stem: str, scope_prefixes: list[str]) -> str | None:
     return _scope_key(value, scope_prefixes)
 
 
-def _plain_type_key(stem: str, scope_prefixes: list[str]) -> str | None:
-    if any(stem.endswith(suffix) for suffix in PLAIN_TYPE_SKIPPED_SUFFIXES):
-        return None
-    return _scope_key(stem, scope_prefixes)
-
-
 def _candidate_identity(
     relative_package: tuple[str, ...],
     stem: str,
     *,
     allow_type_fallback: bool = True,
-    allow_plain_type_fallback: bool = False,
 ) -> tuple[str, str, str] | None:
     raw_normalized = [
         segment for part in relative_package if (segment := _normalize_segment(part))
@@ -382,11 +369,7 @@ def _candidate_identity(
         ) or (
             _entity_key(stem, scope_prefixes)
             if allow_type_fallback
-            and set(raw_normalized) & {"domain", "entity"}
-            else ""
-        ) or (
-            _plain_type_key(stem, scope_prefixes)
-            if allow_type_fallback and allow_plain_type_fallback
+            and set(raw_normalized) & {"domain", "entity", "persistence"}
             else ""
         )
     if not key and category != "business":
@@ -408,8 +391,6 @@ def _candidate_identity(
 def _has_domain_signal(
     relative_package: tuple[str, ...],
     stem: str,
-    *,
-    allow_plain_type_fallback: bool = False,
 ) -> bool:
     normalized = [
         segment for part in relative_package if (segment := _normalize_segment(part))
@@ -431,10 +412,6 @@ def _has_domain_signal(
     return (
         _entrypoint_key(stem, []) is not None
         or _integration_key(stem, []) is not None
-        or (
-            allow_plain_type_fallback
-            and _plain_type_key(stem, []) is not None
-        )
     )
 
 
@@ -507,26 +484,23 @@ def build_spring_domain_candidates(
 
     identified = []
     unidentified = []
-    entrypoint_paths = set(entrypoints)
     for path, module_root, source_root, package, stem, type_names in records:
-        if path in entrypoint_paths:
+        if path in entrypoints and declared_types is None:
             continue
         base = base_packages[(module_root, package)]
         relative = package[len(base) :] if package[: len(base)] == base else package
+        if path in entrypoints and declared_types is not None:
+            type_names = tuple(name for name in type_names if name != stem)
         names = (
             tuple((type_name, True) for type_name in type_names)
             if type_names
-            else ((stem, declared_types is None),)
+            else (() if declared_types is not None else ((stem, True),))
         )
         for type_name, allow_type_fallback in names:
-            allow_plain_type_fallback = (
-                not relative
-            )
             identity = _candidate_identity(
                 relative,
                 type_name,
                 allow_type_fallback=allow_type_fallback,
-                allow_plain_type_fallback=allow_plain_type_fallback,
             )
             if identity is None:
                 if allow_type_fallback:
@@ -543,7 +517,6 @@ def build_spring_domain_candidates(
                     _has_domain_signal(
                         relative,
                         type_name,
-                        allow_plain_type_fallback=allow_plain_type_fallback,
                     ),
                 )
             )
@@ -574,10 +547,7 @@ def build_spring_domain_candidates(
                         or key.startswith(root_key + "-")
                         or key.endswith("-" + root_key)
                     )
-                    and (
-                        root_category == category
-                        or category == "business"
-                    )
+                    and root_category == category
                 ),
                 key=lambda item: (
                     item in package_identities,

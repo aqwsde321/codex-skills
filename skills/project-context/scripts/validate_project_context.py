@@ -73,6 +73,7 @@ from project_context_graph import (  # noqa: E402
 )
 from project_context_history import (  # noqa: E402
     DEFAULT_HISTORY,
+    history_content_hash,
     validate_history,
 )
 from project_context_safety import (  # noqa: E402
@@ -498,6 +499,17 @@ def validate_metadata(
     run_mode = metadata.get("run_mode")
     if run_mode not in {"init", "update"}:
         errors.append(f"{DEFAULT_METADATA}: run_mode must be init or update")
+
+    history_hash = metadata.get("history_hash")
+    if "history_hash" not in metadata:
+        errors.append(f"{DEFAULT_METADATA}: missing history_hash")
+    elif history_hash is not None and (
+        not isinstance(history_hash, str)
+        or re.fullmatch(r"[0-9a-f]{64}", history_hash) is None
+    ):
+        errors.append(f"{DEFAULT_METADATA}: history_hash must be null or a SHA-256 hash")
+    elif history_hash != history_content_hash(root):
+        errors.append(f"{DEFAULT_METADATA}: history_hash does not match {DEFAULT_HISTORY}")
 
     primary_doc_ref = metadata.get("primary_doc")
     if primary_doc_ref != primary_doc:

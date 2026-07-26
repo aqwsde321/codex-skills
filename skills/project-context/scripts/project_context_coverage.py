@@ -263,6 +263,7 @@ SECRET_SUFFIXES = {
     ".ppk",
 }
 MANAGED_CONTEXT_ENTRYPOINTS = {"AGENTS.md", "CLAUDE.md"}
+VENDORED_TOP_LEVEL_ROOTS = {"third-party", "third_party", "vendor", "vendored"}
 
 
 def committed_tree_paths(root, commit: str) -> list[str]:
@@ -309,6 +310,8 @@ def is_context_relevant_path(path: str) -> bool:
         part.lower() in UNAMBIGUOUS_ARTIFACT_SEGMENTS
         for part in parts[:-1]
     ):
+        return False
+    if parts[0].casefold() in VENDORED_TOP_LEVEL_ROOTS:
         return False
     basename = parts[-1]
     lowered = basename.lower()

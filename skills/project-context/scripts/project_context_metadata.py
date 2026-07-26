@@ -24,6 +24,7 @@ from project_context_evidence import (
     h2_section,
 )
 from project_context_graph import page_content_hashes
+from project_context_history import history_content_hash
 from project_context_index import wiki_document_counts, wiki_inventory
 from project_context_markdown import (
     iter_relative_link_targets as iter_relative_links,
@@ -492,6 +493,16 @@ def record_metadata(
     index_hashes = page_content_hashes(root, indexes)
     content_hash = docs_content_hash(root, docs)
     previous_metadata = read_json(root / metadata_rel) or {}
+    current_history_hash = history_content_hash(root)
+    if previous_metadata.get("generator_version") == GENERATOR_VERSION:
+        recorded_history_hash = previous_metadata.get("history_hash")
+        if (
+            "history_hash" not in previous_metadata
+            or recorded_history_hash != current_history_hash
+        ):
+            raise ValueError(
+                "project context history is missing or changed outside finalize"
+            )
     local_drift = local_context_drift_paths(
         root,
         docs,
@@ -729,6 +740,7 @@ def record_metadata(
         "doc_sources": source_map,
         "doc_hashes": doc_hashes,
         "index_hashes": index_hashes,
+        "history_hash": current_history_hash,
         "unmapped_resolutions": resolutions,
         "coverage_version": COVERAGE_VERSION,
         "coverage_resolutions": resolved_coverage,
@@ -810,6 +822,7 @@ def record_metadata(
         "doc_sources": source_map,
         "doc_hashes": doc_hashes,
         "index_hashes": index_hashes,
+        "history_hash": current_history_hash,
         "unmapped_resolutions": resolutions,
         "coverage_version": COVERAGE_VERSION,
         "coverage_resolutions": resolved_coverage,
