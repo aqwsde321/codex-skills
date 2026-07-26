@@ -4742,6 +4742,52 @@ read_when: 주문 처리 동작을 변경할 때
         for path in removed_paths:
             self.assertIn(f"`{path}`", history)
 
+    def test_finalize_rejects_history_loss_during_generator_upgrade(self):
+        self.write_context()
+        metadata = self.record()
+        metadata_path = self.root / project_context_update.DEFAULT_METADATA
+        history_path = self.root / project_context_update.DEFAULT_HISTORY
+        history = project_context_history.render_history_update(
+            None,
+            updated_at="2026-07-26T00:00:00.000Z",
+            run_mode="init",
+            previous_reviewed_commit=None,
+            reviewed_commit=metadata["reviewed_commit"],
+            changed_docs=[project_context_update.DEFAULT_DOC],
+            source_change_paths=[],
+        )
+        history_path.write_text(history, encoding="utf-8")
+        metadata["generator_version"] = str(
+            int(project_context_update.GENERATOR_VERSION) - 1
+        )
+        metadata["history_hash"] = project_context_history.history_markdown_hash(
+            history
+        )
+        metadata_path.write_text(
+            json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        history_path.unlink()
+        before_hash = project_context_update.docs_content_hash(
+            self.root,
+            project_context_update.discover_docs(
+                self.root, project_context_update.DEFAULT_DOC
+            ),
+        )
+
+        with self.assertRaisesRegex(
+            ValueError, "history is missing or changed outside finalize"
+        ):
+            project_context_update.finalize_context(
+                self.root,
+                project_context_update.DEFAULT_DOC,
+                project_context_update.DEFAULT_METADATA,
+                "update",
+                True,
+                before_hash,
+                source_commit=self.git("rev-parse", "HEAD"),
+            )
+
     def test_finalize_rolls_back_history_after_final_validation_failure(self):
         context = self.write_context()
         self.record_and_commit_context("docs: add context")

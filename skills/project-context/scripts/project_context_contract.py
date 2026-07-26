@@ -2,7 +2,7 @@ from __future__ import annotations
 
 
 GENERATOR = "project-context"
-GENERATOR_VERSION = "29"
+GENERATOR_VERSION = "30"
 SCHEMA_VERSION = 2
 COVERAGE_VERSION = 2
 DOMAIN_INVENTORY_VERSION = 5

@@ -494,7 +494,10 @@ def record_metadata(
     content_hash = docs_content_hash(root, docs)
     previous_metadata = read_json(root / metadata_rel) or {}
     current_history_hash = history_content_hash(root)
-    if previous_metadata.get("generator_version") == GENERATOR_VERSION:
+    if (
+        "history_hash" in previous_metadata
+        or previous_metadata.get("generator_version") == GENERATOR_VERSION
+    ):
         recorded_history_hash = previous_metadata.get("history_hash")
         if (
             "history_hash" not in previous_metadata
