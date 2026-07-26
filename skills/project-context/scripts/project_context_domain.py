@@ -229,6 +229,7 @@ PERSISTENCE_CONTAINER_SEGMENTS = {
     "mongodb",
     "persistence",
 }
+HELPER_PRIORITY_CATEGORIES = frozenset({"batch", "security"})
 
 
 class PersistenceTypeRole(NamedTuple):
@@ -359,6 +360,21 @@ def _library_package_bases(
     return bases
 
 
+def _source_boundary_category(package: tuple[str, ...]) -> str | None:
+    for part in package[_namespace_length(package) :]:
+        segment = _normalize_segment(part)
+        if (
+            segment in SCOPE_SEGMENTS
+            or segment in LAYER_SEGMENTS
+            or VERSION_SEGMENT_RE.fullmatch(segment)
+        ):
+            continue
+        category = BOUNDARY_CATEGORIES.get(segment)
+        if category in HELPER_PRIORITY_CATEGORIES:
+            return category
+    return None
+
+
 def _scope_key(value: str, scope_prefixes: list[str]) -> str | None:
     key = _normalize_segment(value)
     for prefix in scope_prefixes:
@@ -467,6 +483,7 @@ def _candidate_identity(
     *,
     allow_type_fallback: bool = True,
     entity_derived: bool = False,
+    source_boundary_category: str | None = None,
     boundary_fallbacks: frozenset[str] = frozenset(),
 ) -> CandidateClassification | None:
     raw_normalized = [
@@ -487,6 +504,9 @@ def _candidate_identity(
             continue
         key = segment
         break
+
+    if category == "business" and source_boundary_category is not None:
+        category = source_boundary_category
 
     key_origin = "package" if key else "type"
     integration_key = (
@@ -676,6 +696,7 @@ def build_spring_domain_candidates(
             in (module_capabilities or {}).get(module_root, frozenset())
             else frozenset()
         )
+        source_boundary_category = _source_boundary_category(package)
         for type_name, allow_type_fallback in names:
             is_annotated_entity = bool(
                 ENTITY_ANNOTATIONS
@@ -692,17 +713,18 @@ def build_spring_domain_candidates(
                 type_name,
                 allow_type_fallback=allow_type_fallback,
                 entity_derived=role.entity_derived,
+                source_boundary_category=source_boundary_category,
                 boundary_fallbacks=boundary_fallbacks,
             )
-            boundary_type = bool(
+            has_boundary_suffix = bool(
                 classification is not None
-                and classification.category in {"batch", "security"}
-                and classification.key_origin == "type"
+                and classification.category in HELPER_PRIORITY_CATEGORIES
+                and _boundary_key(type_name, classification.category, []) is not None
             )
             if (
                 allow_type_fallback
                 and role.helper_key is not None
-                and not boundary_type
+                and not has_boundary_suffix
             ):
                 unidentified.append(
                     SupportingMember(

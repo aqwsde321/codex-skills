@@ -4,7 +4,10 @@ import sys
 from pathlib import Path
 from unittest import mock
 
-from tests.project_context_test_case import ProjectContextGitTestCase
+if __package__:
+    from .project_context_test_case import ProjectContextGitTestCase
+else:
+    from project_context_test_case import ProjectContextGitTestCase
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -810,6 +813,57 @@ class ProjectContextDomainTest(ProjectContextGitTestCase):
             },
         )
 
+    def test_spring_domain_inventory_keeps_nested_boundaries_out_of_business(self):
+        entrypoint = "src/main/java/com/acme/AppApplication.java"
+        paths_and_types = {
+            entrypoint: ("AppApplication",),
+            "src/main/java/com/acme/persistence/InvoiceEntity.java": (
+                "InvoiceEntity",
+            ),
+            "src/main/java/com/acme/persistence/OrderEntity.java": ("OrderEntity",),
+            "src/main/java/com/acme/batch/invoice/persistence/InvoiceConfiguration.java": (
+                "InvoiceConfiguration",
+            ),
+            "src/main/java/com/acme/invoice/batch/persistence/InvoiceBatchConfiguration.java": (
+                "InvoiceBatchConfiguration",
+            ),
+            "src/main/java/com/acme/security/order/persistence/OrderConverter.java": (
+                "OrderConverter",
+            ),
+            "src/main/java/com/acme/order/security/persistence/OrderAuthenticationConverter.java": (
+                "OrderAuthenticationConverter",
+            ),
+        }
+
+        candidates = project_context_domain.build_spring_domain_candidates(
+            list(paths_and_types),
+            [entrypoint],
+            declared_types=paths_and_types,
+        )
+
+        self.assertEqual(
+            {
+                candidate["id"]: candidate["member_paths"]
+                for candidate in candidates
+            },
+            {
+                "spring-domain:batch:invoice": (
+                    "src/main/java/com/acme/batch/invoice/persistence/InvoiceConfiguration.java",
+                    "src/main/java/com/acme/invoice/batch/persistence/InvoiceBatchConfiguration.java",
+                ),
+                "spring-domain:business:invoice": (
+                    "src/main/java/com/acme/persistence/InvoiceEntity.java",
+                ),
+                "spring-domain:business:order": (
+                    "src/main/java/com/acme/persistence/OrderEntity.java",
+                ),
+                "spring-domain:security:order": (
+                    "src/main/java/com/acme/order/security/persistence/OrderAuthenticationConverter.java",
+                    "src/main/java/com/acme/security/order/persistence/OrderConverter.java",
+                ),
+            },
+        )
+
     def test_spring_domain_inventory_uses_full_package_for_library_helpers(self):
         paths_and_types = {
             "src/main/java/com/acme/persistence/order/OrderMapper.java": (
@@ -827,6 +881,51 @@ class ProjectContextDomainTest(ProjectContextGitTestCase):
         )
 
         self.assertEqual(candidates, [])
+
+    def test_spring_domain_inventory_preserves_entrypointless_library_boundaries(self):
+        source_commit = self.commit_files(
+            {
+                "settings.gradle": "include 'app', 'batch-lib', 'security-lib'\n",
+                "app/build.gradle": (
+                    "plugins { id 'org.springframework.boot' version '3.5.0' }\n"
+                    "dependencies {\n"
+                    "    implementation project(':batch-lib')\n"
+                    "    implementation project(':security-lib')\n"
+                    "}\n"
+                ),
+                "app/src/main/java/com/acme/AppApplication.java": (
+                    "package com.acme;\n"
+                    "@org.springframework.boot.autoconfigure.SpringBootApplication\n"
+                    "class AppApplication {}\n"
+                ),
+                "batch-lib/build.gradle": "plugins { id 'java-library' }\n",
+                "batch-lib/src/main/java/com/acme/batch/persistence/InvoiceJobConfiguration.java": (
+                    "package com.acme.batch.persistence;\n"
+                    "class InvoiceJobConfiguration {}\n"
+                ),
+                "security-lib/build.gradle": "plugins { id 'java-library' }\n",
+                "security-lib/src/main/java/com/acme/security/persistence/TokenAuthenticationConverter.java": (
+                    "package com.acme.security.persistence;\n"
+                    "class TokenAuthenticationConverter {}\n"
+                ),
+            },
+            "add entrypointless boundary libraries",
+        )
+
+        candidates = project_context_domain.spring_domain_candidates_at_commit(
+            self.root, source_commit
+        )
+
+        self.assertEqual(
+            {
+                (candidate["module_root"], candidate["category"], candidate["key"])
+                for candidate in candidates
+            },
+            {
+                ("batch-lib", "batch", "invoice"),
+                ("security-lib", "security", "token"),
+            },
+        )
 
     def test_spring_domain_inventory_excludes_annotated_application_when_filename_differs(self):
         source_commit = self.commit_files(

@@ -8,7 +8,10 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from tests.project_context_test_case import ProjectContextGitTestCase
+if __package__:
+    from .project_context_test_case import ProjectContextGitTestCase
+else:
+    from project_context_test_case import ProjectContextGitTestCase
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -585,6 +588,17 @@ read_when: 실행 흐름 변경 또는 동작 검증
             validate_project_context.DOMAIN_INVENTORY_VERSION,
             contract.DOMAIN_INVENTORY_VERSION,
         )
+
+    def test_project_context_tests_support_direct_execution(self):
+        completed = subprocess.run(
+            [sys.executable, "-B", str(Path(__file__).resolve()), "--help"],
+            cwd=REPOSITORY_ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
 
     def test_root_spring_app_does_not_inherit_subprojects_dependencies(self):
         source_commit = self.commit_files(

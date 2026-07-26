@@ -19,7 +19,9 @@ plan의 `project_profile.id`가 `spring`일 때만 읽는다. Spring 지식을 �
 - package-by-layer 저장소에서도 같은 feature 이름의 Controller·entity·service가 한 후보로 합쳐졌는지 확인한다.
 - `api/vN`, `service/impl` 같은 기술 container가 후보 key가 되지 않았는지 확인한다. batch·security도 하나로 강제 합치지 않고 실제 업무 key를 유지한다.
 - `Client`, `Gateway`, `Connector`, `Adapter` 최상위 선언은 package 업무 key보다 우선하는 외부 연동 후보로 확인한다.
-- batch configuration·tasklet, security provider·converter·filter는 기술 container보다 type 이름의 업무 key를 우선한다. batch capability는 해당 module manifest 범위에서만 flat configuration fallback에 사용한다.
+- batch configuration·tasklet, security provider·converter·filter는 기술 container보다 type 이름의 업무 key를 우선한다.
+- boundary-first와 feature-first package, entrypoint 없는 library에서도 full source package의 batch·security category를 유지한다.
+- batch capability는 해당 module manifest 범위에서만 flat configuration fallback에 사용한다.
 - `jpa`·`mongo`는 full source package 기준 persistence 기술 container로 처리한다. 후보 key·scope는 profile-relative package를 사용한다. entity suffix, suffixless persistence type, `@Entity`·`@Document` 선언은 type별 후보로 유지하고 일반 `domain` package type은 기존 업무 family로 묶는다.
 - persistence configuration·utility·mapper는 독립 후보 생성을 막고 동일 module의 exact-key business entity가 있으면 supporting member로 연결한다. batch·security boundary suffix와 batch capability fallback은 helper 분류보다 우선한다.
 - entrypoint 파일에서는 실제 `@SpringBootApplication` 선언만 제외하며 같은 파일의 다른 최상위 선언은 서로 다른 후보가 될 수 있다.
@@ -51,3 +53,10 @@ plan의 `project_profile.id`가 `spring`일 때만 읽는다. Spring 지식을 �
 - concept에는 정상·실패·transaction·security·configuration 경계를 실제 workflow에 필요한 만큼 포함한다.
 - profile에 표시된 configuration file을 모두 나열하지 않는다. 동작 판단에 필요한 설정 source와 consumer만 `## 근거`에 연결한다.
 - profile capability가 source에서 확인되지 않으면 문서의 사실로 주장하지 않는다. coverage candidate는 capability와 별개로 전체 member를 검토해 기존 resolution 규칙으로 해소하며, capability 미확정만으로 `ignored` 처리하지 않는다.
+
+## 변경 검증
+
+- 날짜: 2026-07-27
+- 관련 파일: `scripts/project_context_domain.py`, `tests/test_project_context_domain.py`, `tests/test_project_context.py`
+- 명령: `python3 -B -m unittest discover -s tests -p 'test_*.py'`
+- 결과: 318개 통과. boundary-first·feature-first·entrypoint 없는 library와 직접 테스트 실행 회귀를 포함한다.
