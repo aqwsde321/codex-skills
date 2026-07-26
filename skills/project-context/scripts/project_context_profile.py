@@ -224,7 +224,7 @@ def _spring_entrypoints(root, commit: str, paths: list[str]) -> list[str]:
     candidates = _git_grep_source_paths(
         root,
         commit,
-        ("@SpringBootApplication",),
+        ("SpringBootApplication",),
         paths,
     )
     return [

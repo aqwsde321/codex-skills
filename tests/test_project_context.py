@@ -1050,7 +1050,7 @@ read_when: 실행 흐름 변경 또는 동작 검증
         )
         self.assertEqual(application_candidates, [])
 
-    def test_spring_domain_inventory_uses_entity_type_family_without_plain_root_noise(self):
+    def test_spring_domain_inventory_uses_root_entity_annotation_without_plain_type_noise(self):
         source_commit = self.commit_files(
             {
                 "build.gradle": (
@@ -1060,9 +1060,14 @@ read_when: 실행 흐름 변경 또는 동작 검증
                     "package com.acme;\n"
                     "@SpringBootApplication class AppApplication {}\n"
                 ),
-                "src/main/java/com/acme/persistence/Order.java": (
-                    "package com.acme.persistence;\n"
-                    "@Entity class Order {}\n"
+                "src/main/java/com/acme/Order.java": (
+                    "package com.acme;\n"
+                    "@jakarta.persistence.Entity public class Order {}\n"
+                ),
+                "src/main/kotlin/com/acme/Catalog.kt": (
+                    "package com.acme\n"
+                    "@org.springframework.data.mongodb.core.mapping.Document\n"
+                    "data class Catalog(val id: String)\n"
                 ),
                 "src/main/java/com/acme/Money.java": (
                     "package com.acme;\nclass Money {}\n"
@@ -1075,6 +1080,34 @@ read_when: 실행 흐름 변경 또는 동작 검증
                 ),
             },
             "add annotated entity fixture",
+        )
+
+        candidates = project_context_domain.spring_domain_candidates_at_commit(
+            self.root, source_commit
+        )
+
+        self.assertEqual(
+            [candidate["id"] for candidate in candidates],
+            [
+                "spring-domain:business:catalog",
+                "spring-domain:business:order",
+            ],
+        )
+
+    def test_spring_domain_inventory_excludes_annotated_application_when_filename_differs(self):
+        source_commit = self.commit_files(
+            {
+                "build.gradle.kts": (
+                    "plugins { id(\"org.springframework.boot\") version \"3.5.0\" }\n"
+                ),
+                "src/main/kotlin/com/acme/Bootstrap.kt": (
+                    "package com.acme\n"
+                    "@org.springframework.boot.autoconfigure.SpringBootApplication\n"
+                    "class BootstrapService\n"
+                    "class OrderService\n"
+                ),
+            },
+            "add mismatched Spring entrypoint filename",
         )
 
         candidates = project_context_domain.spring_domain_candidates_at_commit(

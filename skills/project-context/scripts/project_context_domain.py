@@ -198,21 +198,41 @@ KOTLIN_TYPE_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:class|interface|object|typealias)\s+"
     r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
 )
+ANNOTATION_RE = re.compile(
+    r"@(?:[A-Za-z_$][A-Za-z0-9_$]*\.)*"
+    r"(?P<name>[A-Za-z_$][A-Za-z0-9_$]*)"
+)
+ENTITY_ANNOTATIONS = {"Document", "Entity"}
+SPRING_APPLICATION_ANNOTATION = "SpringBootApplication"
 
 
-def _top_level_type_declarations(text: str, suffix: str) -> tuple[str, ...]:
+def _top_level_type_declarations(
+    text: str, suffix: str
+) -> dict[str, frozenset[str]]:
     pattern = JAVA_TYPE_RE if suffix.casefold() == ".java" else KOTLIN_TYPE_RE
     masked = source_code_only(text)
-    declarations = []
+    declarations: dict[str, frozenset[str]] = {}
     cursor = 0
+    declaration_boundary = 0
     depth = 0
     for match in pattern.finditer(masked):
         between = masked[cursor : match.start()]
         depth += between.count("{") - between.count("}")
         if depth == 0:
-            declarations.append((match.start(), match.group("name")))
+            header_start = max(
+                declaration_boundary,
+                masked.rfind("}", declaration_boundary, match.start()) + 1,
+                masked.rfind(";", declaration_boundary, match.start()) + 1,
+            )
+            declarations[match.group("name")] = frozenset(
+                annotation.group("name")
+                for annotation in ANNOTATION_RE.finditer(
+                    masked[header_start : match.start()]
+                )
+            )
+            declaration_boundary = match.end()
         cursor = match.start()
-    return tuple(name for _, name in sorted(declarations))
+    return dict(sorted(declarations.items()))
 
 
 def _source_coordinates(path: str) -> tuple[str, tuple[str, ...], str] | None:
@@ -333,6 +353,7 @@ def _candidate_identity(
     stem: str,
     *,
     allow_type_fallback: bool = True,
+    is_entity: bool = False,
 ) -> tuple[str, str, str] | None:
     raw_normalized = [
         segment for part in relative_package if (segment := _normalize_segment(part))
@@ -369,7 +390,10 @@ def _candidate_identity(
         ) or (
             _entity_key(stem, scope_prefixes)
             if allow_type_fallback
-            and set(raw_normalized) & {"domain", "entity", "persistence"}
+            and (
+                is_entity
+                or set(raw_normalized) & {"domain", "entity", "persistence"}
+            )
             else ""
         )
     if not key and category != "business":
@@ -391,6 +415,8 @@ def _candidate_identity(
 def _has_domain_signal(
     relative_package: tuple[str, ...],
     stem: str,
+    *,
+    is_entity: bool = False,
 ) -> bool:
     normalized = [
         segment for part in relative_package if (segment := _normalize_segment(part))
@@ -407,7 +433,7 @@ def _has_domain_signal(
         return True
     if category != "business":
         return True
-    if set(normalized) & STRONG_LAYER_SEGMENTS:
+    if is_entity or set(normalized) & STRONG_LAYER_SEGMENTS:
         return True
     return (
         _entrypoint_key(stem, []) is not None
@@ -420,6 +446,7 @@ def build_spring_domain_candidates(
     entrypoints: list[str],
     *,
     declared_types: dict[str, tuple[str, ...]] | None = None,
+    declared_annotations: dict[str, dict[str, frozenset[str]]] | None = None,
     module_roots: tuple[str, ...] | None = None,
 ) -> list[dict]:
     scoped_module_roots = tuple(sorted(set(module_roots or ("",))))
@@ -489,18 +516,38 @@ def build_spring_domain_candidates(
             continue
         base = base_packages[(module_root, package)]
         relative = package[len(base) :] if package[: len(base)] == base else package
+        annotations_by_type = (
+            declared_annotations.get(path, {})
+            if declared_annotations is not None
+            else {}
+        )
         if path in entrypoints and declared_types is not None:
-            type_names = tuple(name for name in type_names if name != stem)
+            application_types = {
+                name
+                for name in type_names
+                if SPRING_APPLICATION_ANNOTATION
+                in annotations_by_type.get(name, frozenset())
+            }
+            type_names = tuple(
+                name
+                for name in type_names
+                if name not in (application_types or {stem})
+            )
         names = (
             tuple((type_name, True) for type_name in type_names)
             if type_names
             else (() if declared_types is not None else ((stem, True),))
         )
         for type_name, allow_type_fallback in names:
+            is_entity = bool(
+                ENTITY_ANNOTATIONS
+                & annotations_by_type.get(type_name, frozenset())
+            )
             identity = _candidate_identity(
                 relative,
                 type_name,
                 allow_type_fallback=allow_type_fallback,
+                is_entity=is_entity,
             )
             if identity is None:
                 if allow_type_fallback:
@@ -517,6 +564,7 @@ def build_spring_domain_candidates(
                     _has_domain_signal(
                         relative,
                         type_name,
+                        is_entity=is_entity,
                     ),
                 )
             )
@@ -667,14 +715,15 @@ def spring_domain_candidates_at_commit(
         for path in sorted(scoped_paths)
         if is_context_relevant_path(path) and _source_coordinates(path) is not None
     ]
-    declared_types = {
+    declarations = {
         path: _top_level_type_declarations(text, PurePosixPath(path).suffix)
         for path, text in git_show_many(root, commit, source_paths).items()
     }
     return build_spring_domain_candidates(
         scoped_paths,
         entrypoints,
-        declared_types=declared_types,
+        declared_types={path: tuple(types) for path, types in declarations.items()},
+        declared_annotations=declarations,
         module_roots=module_roots,
     )
 
