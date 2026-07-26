@@ -1338,6 +1338,60 @@ read_when: 실행 흐름 변경 또는 동작 검증
             },
         )
 
+    def test_spring_domain_inventory_rejects_nested_persistence_helper_candidates(self):
+        entrypoint = "src/main/java/com/acme/AppApplication.java"
+        paths_and_types = {
+            entrypoint: ("AppApplication",),
+            "src/main/java/com/acme/persistence/order/OrderMapper.java": (
+                "OrderMapper",
+            ),
+            "src/main/java/com/acme/persistence/customer/CustomerUtils.java": (
+                "CustomerUtils",
+            ),
+        }
+
+        candidates = project_context_domain.build_spring_domain_candidates(
+            list(paths_and_types),
+            [entrypoint],
+            declared_types=paths_and_types,
+        )
+
+        self.assertEqual(candidates, [])
+
+    def test_spring_domain_inventory_attaches_helpers_to_nested_persistence_entity(self):
+        entrypoint = "src/main/java/com/acme/AppApplication.java"
+        paths_and_types = {
+            entrypoint: ("AppApplication",),
+            "src/main/java/com/acme/persistence/order/OrderEntity.java": (
+                "OrderEntity",
+            ),
+            "src/main/java/com/acme/persistence/OrderMapper.java": (
+                "OrderMapper",
+            ),
+            "src/main/java/com/acme/persistence/order/OrderUtils.java": (
+                "OrderUtils",
+            ),
+        }
+
+        candidates = project_context_domain.build_spring_domain_candidates(
+            list(paths_and_types),
+            [entrypoint],
+            declared_types=paths_and_types,
+        )
+
+        self.assertEqual(
+            [candidate["id"] for candidate in candidates],
+            ["spring-domain:business:order"],
+        )
+        self.assertEqual(
+            candidates[0]["member_paths"],
+            (
+                "src/main/java/com/acme/persistence/OrderMapper.java",
+                "src/main/java/com/acme/persistence/order/OrderEntity.java",
+                "src/main/java/com/acme/persistence/order/OrderUtils.java",
+            ),
+        )
+
     def test_spring_domain_inventory_excludes_annotated_application_when_filename_differs(self):
         source_commit = self.commit_files(
             {

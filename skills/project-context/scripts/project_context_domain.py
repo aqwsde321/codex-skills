@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 from pathlib import PurePosixPath
+from typing import NamedTuple
 
 from project_context_coverage import is_context_relevant_path
 from project_context_profile import (
@@ -230,6 +231,33 @@ PERSISTENCE_CONTAINER_SEGMENTS = {
 }
 
 
+class PersistenceTypeRole(NamedTuple):
+    entity_derived: bool
+    helper_key: str | None
+
+
+class CandidateClassification(NamedTuple):
+    category: str
+    key: str
+    key_origin: str
+    entity_derived: bool
+
+
+class DomainIdentity(NamedTuple):
+    module_root: str
+    category: str
+    key: str
+
+
+class SupportingMember(NamedTuple):
+    path: str
+    module_root: str
+    source_root: str
+    relative_package: tuple[str, ...]
+    stem: str
+    helper_key: str | None
+
+
 def _top_level_type_declarations(
     text: str, suffix: str
 ) -> dict[str, frozenset[str]]:
@@ -372,6 +400,43 @@ def _entity_key(stem: str, scope_prefixes: list[str]) -> str | None:
     return _scope_key(value, scope_prefixes)
 
 
+def _persistence_type_role(
+    relative_package: tuple[str, ...],
+    stem: str,
+    *,
+    is_annotated_entity: bool,
+) -> PersistenceTypeRole:
+    normalized = [
+        segment
+        for part in relative_package
+        if (segment := _normalize_segment(part))
+    ]
+    scope_prefixes = [
+        segment for segment in normalized if segment in SCOPE_SEGMENTS
+    ]
+    in_persistence_container = bool(
+        set(normalized) & PERSISTENCE_CONTAINER_SEGMENTS
+    )
+    helper_key = (
+        _type_key(stem, PERSISTENCE_TECHNICAL_SUFFIXES, scope_prefixes)
+        if in_persistence_container
+        and not is_annotated_entity
+        and not stem.endswith("Entity")
+        else None
+    )
+    entity_derived = bool(
+        is_annotated_entity
+        or stem.endswith("Entity")
+        or (
+            in_persistence_container
+            and helper_key is None
+            and _entrypoint_key(stem, scope_prefixes) is None
+            and _integration_key(stem, scope_prefixes) is None
+        )
+    )
+    return PersistenceTypeRole(entity_derived, helper_key)
+
+
 def _domain_type_family_key(
     raw_normalized: list[str],
     stem: str,
@@ -395,9 +460,9 @@ def _candidate_identity(
     stem: str,
     *,
     allow_type_fallback: bool = True,
-    is_entity: bool = False,
+    entity_derived: bool = False,
     boundary_fallbacks: frozenset[str] = frozenset(),
-) -> tuple[str, str, str] | None:
+) -> CandidateClassification | None:
     raw_normalized = [
         segment for part in relative_package if (segment := _normalize_segment(part))
     ]
@@ -417,21 +482,21 @@ def _candidate_identity(
         key = segment
         break
 
-    origin = "package" if key else "type"
+    key_origin = "package" if key else "type"
     integration_key = (
         _integration_key(stem, scope_prefixes) if allow_type_fallback else None
     )
     if integration_key:
         category = "integration"
         key = integration_key
-        origin = "type"
+        key_origin = "type"
     if not key and category == "business" and allow_type_fallback:
         for fallback in sorted(boundary_fallbacks):
             fallback_key = _boundary_key(stem, fallback, scope_prefixes)
             if fallback_key:
                 category = fallback
                 key = fallback_key
-                origin = "type"
+                key_origin = "type"
                 break
     if not key and allow_type_fallback:
         key = _boundary_key(stem, category, scope_prefixes) or ""
@@ -441,23 +506,16 @@ def _candidate_identity(
             raw_normalized,
             stem,
             scope_prefixes,
-            is_entity=is_entity,
+            is_entity=entity_derived,
         )
-        if family_key and (
-            is_entity
-            or stem.endswith("Entity")
-            or (
-                entrypoint_key is None
-                and bool(set(raw_normalized) & PERSISTENCE_CONTAINER_SEGMENTS)
-            )
-        ):
+        if family_key and entity_derived:
             key = family_key
-            origin = "entity"
+            key_origin = "type"
         else:
             key = entrypoint_key or family_key or ""
     if not key and category != "business":
         key = category
-        origin = "boundary"
+        key_origin = "boundary"
     if not key:
         return None
     if (
@@ -468,7 +526,12 @@ def _candidate_identity(
         or key.endswith("-revision")
     ):
         return None
-    return category, key, origin
+    return CandidateClassification(
+        category,
+        key,
+        key_origin,
+        entity_derived,
+    )
 
 
 def _has_domain_signal(
@@ -608,21 +671,45 @@ def build_spring_domain_candidates(
             else frozenset()
         )
         for type_name, allow_type_fallback in names:
-            is_entity = bool(
+            is_annotated_entity = bool(
                 ENTITY_ANNOTATIONS
                 & annotations_by_type.get(type_name, frozenset())
             )
-            identity = _candidate_identity(
+            role = _persistence_type_role(
+                relative,
+                type_name,
+                is_annotated_entity=is_annotated_entity,
+            )
+            if allow_type_fallback and role.helper_key is not None:
+                unidentified.append(
+                    SupportingMember(
+                        path,
+                        module_root,
+                        source_root,
+                        relative,
+                        type_name,
+                        role.helper_key,
+                    )
+                )
+                continue
+            classification = _candidate_identity(
                 relative,
                 type_name,
                 allow_type_fallback=allow_type_fallback,
-                is_entity=is_entity,
+                entity_derived=role.entity_derived,
                 boundary_fallbacks=boundary_fallbacks,
             )
-            if identity is None:
+            if classification is None:
                 if allow_type_fallback:
                     unidentified.append(
-                        (path, module_root, source_root, relative, type_name)
+                        SupportingMember(
+                            path,
+                            module_root,
+                            source_root,
+                            relative,
+                            type_name,
+                            None,
+                        )
                     )
                 continue
             identified.append(
@@ -630,113 +717,128 @@ def build_spring_domain_candidates(
                     path,
                     module_root,
                     source_root,
-                    identity,
+                    classification,
                     _has_domain_signal(
                         relative,
                         type_name,
-                        is_entity=is_entity,
-                        candidate_category=identity[0],
+                        is_entity=classification.entity_derived,
+                        candidate_category=classification.category,
                     ),
                 )
             )
 
     raw_identities = {
-        (module_root, category, key)
-        for _, module_root, _, (category, key, _), _ in identified
+        DomainIdentity(module_root, classification.category, classification.key)
+        for _, module_root, _, classification, _ in identified
     }
     package_identities = {
-        (module_root, category, key)
-        for _, module_root, _, (category, key, origin), _ in identified
-        if origin == "package"
+        DomainIdentity(module_root, classification.category, classification.key)
+        for _, module_root, _, classification, _ in identified
+        if classification.key_origin == "package"
     }
 
     def canonical_identity(
-        module_root: str, category: str, key: str, origin: str
-    ) -> tuple[str, str, str]:
-        if origin == "type":
+        module_root: str,
+        classification: CandidateClassification,
+    ) -> DomainIdentity:
+        identity = DomainIdentity(
+            module_root,
+            classification.category,
+            classification.key,
+        )
+        if (
+            classification.key_origin == "type"
+            and not classification.entity_derived
+        ):
             parents = sorted(
                 (
-                    (root_module, root_category, root_key)
-                    for root_module, root_category, root_key in raw_identities
-                    if root_module == module_root
-                    and (root_category, root_key) != (category, key)
-                    and len(root_key) >= 3
+                    parent
+                    for parent in raw_identities
+                    if parent.module_root == module_root
+                    and (parent.category, parent.key)
+                    != (classification.category, classification.key)
+                    and len(parent.key) >= 3
                     and (
-                        key == root_key
-                        or key.startswith(root_key + "-")
-                        or key.endswith("-" + root_key)
+                        classification.key == parent.key
+                        or classification.key.startswith(parent.key + "-")
+                        or classification.key.endswith("-" + parent.key)
                     )
-                    and root_category == category
+                    and parent.category == classification.category
                 ),
-                key=lambda item: (
-                    item in package_identities,
-                    key == item[2],
-                    len(item[2]),
-                    key.startswith(item[2] + "-"),
-                    item[1],
-                    item[2],
+                key=lambda parent: (
+                    parent in package_identities,
+                    classification.key == parent.key,
+                    len(parent.key),
+                    classification.key.startswith(parent.key + "-"),
+                    parent.category,
+                    parent.key,
                 ),
             )
             if parents:
-                _, category, key = parents[-1]
-        return module_root, category, key
+                identity = parents[-1]
+        return identity
 
     normalized_identified = []
     business_entity_identities = set()
-    for path, module_root, source_root, (category, key, origin), signal in identified:
-        identity = canonical_identity(module_root, category, key, origin)
+    for path, module_root, source_root, classification, signal in identified:
+        identity = canonical_identity(module_root, classification)
         normalized_identified.append(
             (path, module_root, source_root, identity, signal)
         )
-        if category == "business" and origin == "entity":
+        if classification.category == "business" and classification.entity_derived:
             business_entity_identities.add(identity)
 
     normalized_identities = {
         identity for _, _, _, identity, _ in normalized_identified
     }
-    for path, module_root, source_root, relative, stem in unidentified:
+    for member in unidentified:
         raw_relative = [
             segment
-            for part in relative
+            for part in member.relative_package
             if (segment := _normalize_segment(part))
         ]
         scope_prefixes = [
             segment for segment in raw_relative if segment in SCOPE_SEGMENTS
         ]
-        helper_key = (
-            _type_key(stem, PERSISTENCE_TECHNICAL_SUFFIXES, scope_prefixes)
-            if set(raw_relative) & PERSISTENCE_CONTAINER_SEGMENTS
-            else None
-        )
-        stem_key = helper_key or _entity_key(stem, scope_prefixes)
+        stem_key = member.helper_key or _entity_key(member.stem, scope_prefixes)
         matches = sorted(
             (
                 identity
                 for identity in (
                     business_entity_identities
-                    if helper_key is not None
+                    if member.helper_key is not None
                     else normalized_identities
                 )
-                if identity[0] == module_root
+                if identity.module_root == member.module_root
                 and (
-                    stem_key == identity[2]
+                    stem_key == identity.key
                     or (
-                        helper_key is None
+                        member.helper_key is None
                         and (
-                            stem_key.startswith(identity[2] + "-")
-                            or stem_key.endswith("-" + identity[2])
+                            stem_key.startswith(identity.key + "-")
+                            or stem_key.endswith("-" + identity.key)
                         )
                     )
                 )
             ),
-            key=lambda item: (len(item[2]), item[1], item[2]),
+            key=lambda identity: (
+                len(identity.key),
+                identity.category,
+                identity.key,
+            ),
         )
         if matches:
             normalized_identified.append(
-                (path, module_root, source_root, matches[-1], False)
+                (
+                    member.path,
+                    member.module_root,
+                    member.source_root,
+                    matches[-1],
+                    False,
+                )
             )
 
-    grouped: dict[tuple[str, str, str], dict[str, object]] = {}
+    grouped: dict[DomainIdentity, dict[str, object]] = {}
     for path, module_root, source_root, identity, signal in normalized_identified:
         candidate = grouped.setdefault(
             identity, {"members": set(), "source_roots": set(), "signal": False}
@@ -754,7 +856,10 @@ def build_spring_domain_candidates(
     ]
 
     candidates = []
-    for (module_root, category, key), grouped_candidate in active_groups:
+    for identity, grouped_candidate in active_groups:
+        module_root = identity.module_root
+        category = identity.category
+        key = identity.key
         members = tuple(sorted(grouped_candidate["members"]))
         fingerprint = hashlib.sha256(
             "\0".join(members).encode("utf-8", errors="surrogateescape")
