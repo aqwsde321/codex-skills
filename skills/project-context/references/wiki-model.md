@@ -125,4 +125,4 @@ coverage와 Spring domain candidate resolution은 metadata의 `reviewed_commit` 
 
 ## 변경 이력
 
-finalize는 문서 본문 또는 generated index가 실제로 달라진 `init`·`update`에만 `HISTORY.md` 항목을 추가한다. 항목에는 실행 시각, 이전·현재 검토 commit, 추가·수정·삭제된 문서, committed source 변경 경로를 기록한다. 경로는 항목별 최대 12개만 표시하고 나머지는 개수로 요약한다. metadata 보정과 no-op 검토에서는 생성하거나 수정하지 않는다. metadata의 `history_hash`가 파일 존재와 내용을 묶으므로 삭제·수동 변경은 검증에서 실패한다. 이 파일은 helper 전용이므로 직접 작성하지 않는다.
+finalize는 문서 본문 또는 generated index가 실제로 달라진 `init`·`update`에만 `HISTORY.md` 항목을 추가한다. 항목에는 실행 시각, 이전·현재 검토 commit, 추가·수정·삭제된 문서, committed source 변경 경로를 기록한다. 경로는 항목별 최대 12개만 표시하고 나머지는 개수로 요약한다. metadata 보정과 no-op 검토에서는 생성하거나 수정하지 않는다. metadata의 `history_hash`가 generator version upgrade 전후에도 파일 존재와 내용을 묶으므로 삭제·수동 변경은 검증에서 실패한다. 이 파일은 helper 전용이므로 직접 작성하지 않는다.

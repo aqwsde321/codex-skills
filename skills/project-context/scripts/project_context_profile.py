@@ -1308,7 +1308,13 @@ def _is_profile_manifest_path(path: str) -> bool:
 def detect_project_profile_scope(
     root,
     commit: str,
-) -> tuple[dict | None, list[str], tuple[str, ...], list[str]]:
+) -> tuple[
+    dict | None,
+    list[str],
+    tuple[str, ...],
+    list[str],
+    dict[str, frozenset[str]],
+]:
     paths = committed_tree_paths(root, commit)
     manifests = [path for path in paths if _is_profile_manifest_path(path)]
     # ponytail: only conventional committed libs.versions.toml catalogs are resolved;
@@ -1348,7 +1354,7 @@ def detect_project_profile_scope(
     production_paths = [path for path in paths if _is_production_source_path(path)]
     entrypoints = _spring_entrypoints(root, commit, production_paths)
     if not spring_manifests and not entrypoints:
-        return None, [], (), []
+        return None, [], (), [], {}
 
     repository_roots = _repository_module_roots(paths, manifests)
     module_roots = _reachable_gradle_module_roots(
@@ -1378,6 +1384,28 @@ def detect_project_profile_scope(
             )
         ),
     )
+    module_capabilities = {
+        module_root: frozenset(
+            _capabilities(
+                root,
+                commit,
+                [
+                    path
+                    for path in scoped_paths
+                    if module_owner(path, repository_roots) == module_root
+                ],
+                "\n".join(
+                    _effective_manifest_texts(
+                        (module_root,),
+                        manifests,
+                        manifest_texts,
+                        manifest_aliases,
+                    )
+                ),
+            )
+        )
+        for module_root in module_roots
+    }
     configuration_files = _spring_configuration_paths(
         scoped_paths, module_roots, test_scope=False
     )
@@ -1409,9 +1437,9 @@ def detect_project_profile_scope(
         "capabilities": capabilities,
         "inspection_targets": _inspection_targets(capabilities),
     }
-    return profile, scoped_paths, module_roots, entrypoints
+    return profile, scoped_paths, module_roots, entrypoints, module_capabilities
 
 
 def detect_project_profile(root, commit: str) -> dict | None:
-    profile, _, _, _ = detect_project_profile_scope(root, commit)
+    profile, _, _, _, _ = detect_project_profile_scope(root, commit)
     return profile

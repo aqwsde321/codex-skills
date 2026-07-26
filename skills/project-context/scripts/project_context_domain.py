@@ -53,15 +53,20 @@ LAYER_SEGMENTS = {
     "implementation",
     "infrastructure",
     "internal",
+    "jpa",
     "mapper",
     "model",
+    "mongo",
+    "mongodb",
     "persistence",
+    "provider",
     "repository",
     "request",
     "response",
     "scheduler",
     "service",
     "support",
+    "tasklet",
     "util",
     "utils",
 }
@@ -142,6 +147,8 @@ BOUNDARY_TYPE_SUFFIXES = {
     "security": (
         "AuthenticationProvider",
         "AuthenticationConverter",
+        "TokenConverter",
+        "Converter",
         "AuthenticationManager",
         "AuthorizationManager",
         "SecurityConfigurer",
@@ -204,6 +211,16 @@ ANNOTATION_RE = re.compile(
 )
 ENTITY_ANNOTATIONS = {"Document", "Entity"}
 SPRING_APPLICATION_ANNOTATION = "SpringBootApplication"
+PERSISTENCE_TECHNICAL_SUFFIXES = (
+    "Configuration",
+    "Config",
+    "Converter",
+    "MapperImpl",
+    "Mapper",
+    "Properties",
+    "Utils",
+    "Util",
+)
 
 
 def _top_level_type_declarations(
@@ -348,12 +365,42 @@ def _entity_key(stem: str, scope_prefixes: list[str]) -> str | None:
     return _scope_key(value, scope_prefixes)
 
 
+def _domain_type_family_key(
+    raw_normalized: list[str],
+    stem: str,
+    scope_prefixes: list[str],
+    *,
+    is_entity: bool,
+) -> str | None:
+    persistence_family = bool(
+        set(raw_normalized)
+        & {"domain", "entity", "jpa", "mongo", "mongodb", "persistence"}
+    )
+    if not is_entity and (
+        not persistence_family
+        or any(stem.endswith(suffix) for suffix in PERSISTENCE_TECHNICAL_SUFFIXES)
+    ):
+        return None
+    return _entity_key(stem, scope_prefixes)
+
+
+def _is_persistence_technical_type(
+    relative_package: tuple[str, ...], stem: str
+) -> bool:
+    normalized = {_normalize_segment(part) for part in relative_package}
+    return bool(
+        normalized & {"entity", "jpa", "mongo", "mongodb", "persistence"}
+        and any(stem.endswith(suffix) for suffix in PERSISTENCE_TECHNICAL_SUFFIXES)
+    )
+
+
 def _candidate_identity(
     relative_package: tuple[str, ...],
     stem: str,
     *,
     allow_type_fallback: bool = True,
     is_entity: bool = False,
+    boundary_fallbacks: frozenset[str] = frozenset(),
 ) -> tuple[str, str, str] | None:
     raw_normalized = [
         segment for part in relative_package if (segment := _normalize_segment(part))
@@ -382,18 +429,27 @@ def _candidate_identity(
         category = "integration"
         key = integration_key
         origin = "type"
+    if not key and category == "business" and allow_type_fallback:
+        for fallback in sorted(boundary_fallbacks):
+            fallback_key = _boundary_key(stem, fallback, scope_prefixes)
+            if fallback_key:
+                category = fallback
+                key = fallback_key
+                origin = "type"
+                break
     if not key and allow_type_fallback:
         key = _boundary_key(stem, category, scope_prefixes) or ""
     if not key:
         key = (
             _entrypoint_key(stem, scope_prefixes) if allow_type_fallback else None
         ) or (
-            _entity_key(stem, scope_prefixes)
-            if allow_type_fallback
-            and (
-                is_entity
-                or set(raw_normalized) & {"domain", "entity", "persistence"}
+            _domain_type_family_key(
+                raw_normalized,
+                stem,
+                scope_prefixes,
+                is_entity=is_entity,
             )
+            if allow_type_fallback
             else ""
         )
     if not key and category != "business":
@@ -417,7 +473,10 @@ def _has_domain_signal(
     stem: str,
     *,
     is_entity: bool = False,
+    candidate_category: str = "business",
 ) -> bool:
+    if candidate_category != "business":
+        return True
     normalized = [
         segment for part in relative_package if (segment := _normalize_segment(part))
     ]
@@ -448,6 +507,7 @@ def build_spring_domain_candidates(
     declared_types: dict[str, tuple[str, ...]] | None = None,
     declared_annotations: dict[str, dict[str, frozenset[str]]] | None = None,
     module_roots: tuple[str, ...] | None = None,
+    module_capabilities: dict[str, frozenset[str]] | None = None,
 ) -> list[dict]:
     scoped_module_roots = tuple(sorted(set(module_roots or ("",))))
     records = []
@@ -538,6 +598,12 @@ def build_spring_domain_candidates(
             if type_names
             else (() if declared_types is not None else ((stem, True),))
         )
+        boundary_fallbacks = (
+            frozenset({"batch"})
+            if "batch"
+            in (module_capabilities or {}).get(module_root, frozenset())
+            else frozenset()
+        )
         for type_name, allow_type_fallback in names:
             is_entity = bool(
                 ENTITY_ANNOTATIONS
@@ -548,9 +614,12 @@ def build_spring_domain_candidates(
                 type_name,
                 allow_type_fallback=allow_type_fallback,
                 is_entity=is_entity,
+                boundary_fallbacks=boundary_fallbacks,
             )
             if identity is None:
-                if allow_type_fallback:
+                if allow_type_fallback and not _is_persistence_technical_type(
+                    relative, type_name
+                ):
                     unidentified.append(
                         (path, module_root, source_root, relative, type_name)
                     )
@@ -565,6 +634,7 @@ def build_spring_domain_candidates(
                         relative,
                         type_name,
                         is_entity=is_entity,
+                        candidate_category=identity[0],
                     ),
                 )
             )
@@ -706,6 +776,7 @@ def spring_domain_candidates_at_commit(
         scoped_paths,
         module_roots,
         entrypoints,
+        module_capabilities,
     ) = detect_project_profile_scope(root, commit)
     project_profile = profile if profile is not None else detected_profile
     if not project_profile or project_profile.get("id") != "spring":
@@ -725,6 +796,7 @@ def spring_domain_candidates_at_commit(
         declared_types={path: tuple(types) for path, types in declarations.items()},
         declared_annotations=declarations,
         module_roots=module_roots,
+        module_capabilities=module_capabilities,
     )
 
 

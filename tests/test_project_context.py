@@ -848,11 +848,29 @@ read_when: 실행 흐름 변경 또는 동작 검증
             "src/main/java/com/acme/security/ApiKeyTokenProvider.java": (
                 "ApiKeyTokenProvider",
             ),
+            "src/main/java/com/acme/security/converter/JwtTokenConverter.java": (
+                "JwtTokenConverter",
+            ),
+            "src/main/java/com/acme/security/converter/ApiKeyTokenConverter.java": (
+                "ApiKeyTokenConverter",
+            ),
+            "src/main/java/com/acme/security/provider/JwtTokenProvider.java": (
+                "JwtTokenProvider",
+            ),
+            "src/main/java/com/acme/security/provider/ApiKeyTokenProvider.java": (
+                "ApiKeyTokenProvider",
+            ),
             "src/main/java/com/acme/batch/InvoiceConfiguration.java": (
                 "InvoiceConfiguration",
             ),
             "src/main/java/com/acme/batch/PayoutConfiguration.java": (
                 "PayoutConfiguration",
+            ),
+            "src/main/java/com/acme/batch/tasklet/InvoiceTasklet.java": (
+                "InvoiceTasklet",
+            ),
+            "src/main/java/com/acme/batch/tasklet/PayoutTasklet.java": (
+                "PayoutTasklet",
             ),
         }
 
@@ -869,6 +887,48 @@ read_when: 실행 흐름 변경 또는 동작 검증
                 "spring-domain:batch:payout",
                 "spring-domain:security:api-key",
                 "spring-domain:security:jwt",
+            ],
+        )
+
+    def test_spring_domain_inventory_uses_module_scoped_batch_fallback(self):
+        source_commit = self.commit_files(
+            {
+                "settings.gradle": "include 'fulfillment-batch', 'storefront'\n",
+                "fulfillment-batch/build.gradle": (
+                    "plugins { id 'org.springframework.boot' version '3.5.0' }\n"
+                    "dependencies { implementation "
+                    "'org.springframework.boot:spring-boot-starter-batch' }\n"
+                ),
+                "fulfillment-batch/src/main/java/com/acme/InvoiceConfiguration.java": (
+                    "package com.acme;\nclass InvoiceConfiguration {}\n"
+                ),
+                "fulfillment-batch/src/main/java/com/acme/PayoutConfiguration.java": (
+                    "package com.acme;\nclass PayoutConfiguration {}\n"
+                ),
+                "storefront/build.gradle": (
+                    "plugins { id 'org.springframework.boot' version '3.5.0' }\n"
+                    "dependencies { implementation "
+                    "'org.springframework.boot:spring-boot-starter-web' }\n"
+                ),
+                "storefront/src/main/java/com/storefront/OrderConfiguration.java": (
+                    "package com.storefront;\nclass OrderConfiguration {}\n"
+                ),
+            },
+            "add flat batch module fixture",
+        )
+
+        candidates = project_context_domain.spring_domain_candidates_at_commit(
+            self.root, source_commit
+        )
+
+        self.assertEqual(
+            [
+                (candidate["category"], candidate["key"], candidate["module_root"])
+                for candidate in candidates
+            ],
+            [
+                ("batch", "invoice", "fulfillment-batch"),
+                ("batch", "payout", "fulfillment-batch"),
             ],
         )
 
@@ -1092,6 +1152,61 @@ read_when: 실행 흐름 변경 또는 동작 검증
                 "spring-domain:business:catalog",
                 "spring-domain:business:order",
             ],
+        )
+
+    def test_spring_domain_inventory_splits_persistence_entities_and_ignores_helpers(self):
+        entrypoint = "src/main/java/com/acme/AppApplication.java"
+        paths_and_types = {
+            entrypoint: ("AppApplication",),
+            "src/main/java/com/acme/persistence/jpa/OrderEntity.java": (
+                "OrderEntity",
+            ),
+            "src/main/java/com/acme/persistence/jpa/CustomerEntity.java": (
+                "CustomerEntity",
+            ),
+            "src/main/java/com/acme/persistence/Invoice.java": ("Invoice",),
+            "src/main/java/com/acme/persistence/mongo/Catalog.java": ("Catalog",),
+            "src/main/java/com/acme/persistence/JpaConfiguration.java": (
+                "JpaConfiguration",
+            ),
+            "src/main/java/com/acme/persistence/PersistenceUtils.java": (
+                "PersistenceUtils",
+            ),
+            "src/main/java/com/acme/persistence/OrderMapper.java": (
+                "OrderMapper",
+            ),
+            "src/main/java/com/acme/persistence/mongo/MongoConfiguration.java": (
+                "MongoConfiguration",
+            ),
+        }
+
+        candidates = project_context_domain.build_spring_domain_candidates(
+            list(paths_and_types),
+            [entrypoint],
+            declared_types=paths_and_types,
+        )
+
+        self.assertEqual(
+            [candidate["id"] for candidate in candidates],
+            [
+                "spring-domain:business:catalog",
+                "spring-domain:business:customer",
+                "spring-domain:business:invoice",
+                "spring-domain:business:order",
+            ],
+        )
+        self.assertEqual(
+            {
+                path
+                for candidate in candidates
+                for path in candidate["member_paths"]
+            },
+            {
+                "src/main/java/com/acme/persistence/jpa/OrderEntity.java",
+                "src/main/java/com/acme/persistence/jpa/CustomerEntity.java",
+                "src/main/java/com/acme/persistence/Invoice.java",
+                "src/main/java/com/acme/persistence/mongo/Catalog.java",
+            },
         )
 
     def test_spring_domain_inventory_excludes_annotated_application_when_filename_differs(self):
