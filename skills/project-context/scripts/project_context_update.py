@@ -36,6 +36,7 @@ from project_context_index import (  # noqa: E402
 from project_context_agents import (  # noqa: E402
     END_MARKER as AGENT_END_MARKER,
     START_MARKER as AGENT_START_MARKER,
+    shared_agent_files,
 )
 from project_context_contract import (  # noqa: E402
     COVERAGE_VERSION,
@@ -638,6 +639,23 @@ def main() -> int:
         require_git_repository(root)
     except ValueError as error:
         print(str(error), file=sys.stderr)
+        return 2
+    write_commands = {
+        "write-plan",
+        "delete-plan",
+        "sync-index",
+        "record",
+        "finalize",
+    }
+    writes_context = args.command in write_commands or (
+        args.command == "migrate" and args.apply
+    )
+    if writes_context and shared_agent_files(root):
+        print(
+            "project context writes are disabled in a shared worktree; "
+            "run the command in the canonical worktree linked from AGENTS.md",
+            file=sys.stderr,
+        )
         return 2
     if args.command == "coverage-members":
         if not args.source_commit or not args.candidate_id:

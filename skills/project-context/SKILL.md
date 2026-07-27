@@ -20,11 +20,12 @@ description: Read existing or explicitly create, refresh, and validate source-gr
 - `docs/project-context.md`
 - `docs/project-context/`
 - top-level `AGENTS.md` 또는 `CLAUDE.md`의 project-context marker 섹션
+- 사용자가 worktree 공유를 명시한 경우, 같은 Git common directory에 등록된 worktree의 top-level agent marker 섹션
 
 금지:
 
 - source code 수정
-- target repo 밖 검색·쓰기
+- target repo 밖 검색·쓰기. 단, 명시적인 worktree 공유가 허용한 등록 worktree agent marker는 예외
 - `.env`, private key, token, credential 파일 읽기
 - symlink를 통한 managed path 우회
 - 사용자 소유 문서나 unmarked agent 지침 덮어쓰기
@@ -42,6 +43,12 @@ managed 문서와 top-level agent 진입점은 Git ignore 대상이어도 생성
 - `chat`: write gate가 열리지 않았다. 문서와 metadata를 수정하지 않는다. 홈을 먼저 읽고 작업과 `read_when`이 맞는 area/concept만 연다. 정확한 최신 동작이 필요하거나 문서가 stale·모호·source와 충돌할 때만 관련 source를 좁게 확인한다.
 - `init`: write gate가 열렸고 홈 문서가 없다. 위키를 생성하고 `finalize --mode init`으로 기록한다.
 - `update`: write gate가 열렸고 홈 문서가 있다. 영향 page와 필요한 1-hop 후보만 검토하고 `finalize --mode update --if-changed`로 기록한다.
+
+## Worktree 공유
+
+여러 Git worktree가 한 컨텍스트를 사용할 때는 사용자가 선택한 등록 worktree를 canonical로 둔다. canonical은 유효한 Git top-level이고 `docs/project-context.md`를 가져야 한다. 공유는 사용자가 명시했을 때만 [갱신 절차](references/update-workflow.md)의 helper로 활성화한다. helper는 같은 Git common directory에 등록된 worktree만 찾고, consumer의 top-level agent marker에 canonical 문서의 상대 링크를 기록한다. 원본 또는 primary worktree일 필요는 없다.
+
+공유 consumer에서는 project-context write 명령을 실행하지 않는다. 공유 문서는 metadata `source_commit`이 consumer `HEAD`의 ancestor일 때만 기준선으로 읽고 현재 source를 항상 우선한다. 존재하지 않거나 Git 저장소가 아닌 자동 탐색 worktree는 경고 후 건너뛰며 `git worktree prune`이나 디렉터리 삭제를 실행하지 않는다. 사용자가 지정한 canonical이 잘못됐거나 다른 저장소이면 실패한다.
 
 ## 참조 문서
 
@@ -84,7 +91,7 @@ plan의 `project_profile.id`가 `spring`이면 계획 해석과 source 조사 �
 4. 필요하면 legacy migration dry-run 후 적용하고 다시 계획
 5. 문서 변경 run만 `_plan.md` 생성
 6. 영향 page와 필요한 1-hop 후보 조사·작성
-7. agent 안내 갱신
+7. agent 안내 갱신. 공유를 명시한 경우 등록 worktree 안내도 갱신
 8. finalize로 index·resolution·변경 이력·metadata 원자 확정
 9. 최종 validator 실행
 
@@ -116,6 +123,7 @@ helper의 managed path override는 허용하지 않는다. 실패를 우회해 m
 - 실제 문서 변경이면 generated `HISTORY.md` 항목이 추가되고 no-op이면 이력이 불변
 - metadata schema, Git 기준점, source map, page·area index hash, 전체 content hash가 current
 - top-level agent marker가 current
+- 공유를 명시한 경우 canonical과 유효한 consumer agent marker가 current이고 skip warning이 보고됨
 - 최종 validator exit 0
 
 ## 완료 보고

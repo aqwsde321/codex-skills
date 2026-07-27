@@ -134,6 +134,18 @@ python3 -B <skill-dir>/scripts/project_context_agents.py .
 
 기존 top-level `AGENTS.md`, `CLAUDE.md`만 갱신한다. 둘 다 없으면 Git ignore 여부와 무관하게 `AGENTS.md`를 만든다. marked 섹션만 관리하고 unmarked 지침과 nested 파일은 보존한다.
 
+사용자가 Git worktree 간 문서 공유를 명시한 경우에만 canonical worktree에서 다음을 실행한다.
+
+```bash
+python3 -B <skill-dir>/scripts/project_context_agents.py \
+  --share-worktrees \
+  --canonical <canonical-worktree>
+```
+
+canonical은 primary worktree일 필요가 없지만 같은 저장소에 등록되어 있고 `docs/project-context.md`를 가져야 한다. helper는 `git worktree list --porcelain -z` 결과만 대상으로 삼아 consumer agent marker에 상대 링크를 기록한다. consumer의 unmarked 지침은 보존한다. 자동 탐색된 stale·invalid 경로와 안전하지 않은 agent 파일은 상태와 사유를 출력하고 건너뛰며 정리하지 않는다. 명시한 canonical 오류는 전체 명령 실패다.
+
+공유 consumer의 문서는 canonical metadata `source_commit`이 consumer `HEAD`의 ancestor일 때만 읽기 기준선으로 사용한다. consumer에서는 `write-plan`, `sync-index`, `migrate --apply`, `record`, `finalize`를 실행하지 않는다. 갱신과 최종 validator는 canonical에서만 실행한다.
+
 ## 7. 최종 확정
 
 ```bash

@@ -37,6 +37,7 @@ exit 0만 완료다. warning은 보고하지만 완료를 막지 않는다. erro
 - coverage version과 `reviewed_commit` tree의 candidate ID·membership fingerprint가 일치하고 모든 resolution이 근거와 함께 해소됨
 - Spring domain inventory version과 `reviewed_commit` tree의 candidate ID·membership fingerprint가 일치하고 모든 후보가 전용 concept, backlog, ignored 중 하나로 해소됨
 - top-level agent marker가 하나이며 current
+- worktree 공유 시 canonical 문서가 regular file이고 consumer가 같은 Git common directory에 등록되어 있으며 agent marker가 상대 링크를 사용함
 
 ## 경고
 
@@ -75,4 +76,4 @@ CLI의 `--doc`, `--metadata`, `--plan-path` 같은 managed path override는 지�
 
 Git ignore 대상 managed path는 write 실패가 아니다. helper는 `.gitignore`를 수정하지 않고 로컬 파일을 유지한다. validator는 Git에 이미 추적된 파일을 shared로 보고, ignore 대상인 미추적 파일에만 clone·commit에 포함되지 않는다는 `local-only` warning을 반환한다.
 
-현재 worktree의 project-context 문서와 marked agent 안내는 managed write 대상이다. 그 밖의 미커밋 파일은 helper가 수정하지 않는다.
+현재 worktree의 project-context 문서와 marked agent 안내는 managed write 대상이다. 사용자가 worktree 공유를 명시한 경우에만 같은 Git common directory에 등록된 worktree의 marked agent 안내도 대상이다. 자동 탐색된 invalid 경로는 건너뛰고 삭제하거나 prune하지 않는다. 그 밖의 미커밋 파일은 helper가 수정하지 않는다.
