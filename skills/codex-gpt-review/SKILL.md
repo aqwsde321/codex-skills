@@ -1,6 +1,6 @@
 ---
 name: codex-gpt-review
-description: Run an evidence-based review loop between Codex and ChatGPT through the in-app browser. Use when Codex must create or reuse a dedicated ChatGPT review conversation, wait for login, send a diff or artifact for adversarial review, classify findings, apply and verify supported changes, repeat only when new evidence exists, and, when allowed, rename that web review chat after finalization.
+description: Run an evidence-based review loop between Codex and ChatGPT through the in-app browser. Use when Codex must create a dedicated ChatGPT review conversation or continue an explicitly selected or URL-supplied ChatGPT conversation, summarize its existing context, wait for login, send a diff or artifact for adversarial review, classify findings, apply and verify supported changes, repeat only when new evidence exists, and rename only chats that may be safely changed.
 ---
 
 # Codex-GPT 상호검증
@@ -15,7 +15,7 @@ Codex를 작업 책임자, ChatGPT를 외부 검토자로 두고 결과물을 �
 | --- | --- | --- |
 | `auto` | [browser-bootstrap.md](references/browser-bootstrap.md) → [review-loop.md](references/review-loop.md) → [finalize.md](references/finalize.md) | 최종 결과와 제목 확인 |
 | `bootstrap` | [browser-bootstrap.md](references/browser-bootstrap.md) | 대화 준비 또는 `LOGIN_REQUIRED` |
-| `review` | [review-loop.md](references/review-loop.md) → [finalize.md](references/finalize.md) | 검토 종료와 결과 확정 |
+| `review` | [browser-bootstrap.md](references/browser-bootstrap.md) → [review-loop.md](references/review-loop.md) → [finalize.md](references/finalize.md) | 기존 대화 검토 종료와 결과 확정 |
 
 ## 기본 입력
 
@@ -33,11 +33,11 @@ max_rounds: 3
 apply_changes: true
 allow_browser_review: true
 allow_new_chat: true
-allow_chat_rename: true
+allow_chat_rename: auto | true | false
 review_chat_url: null
 ```
 
-기본값은 `artifact_scope: diff`, `max_rounds: 3`, `model_preference: strongest_available`, `reasoning_preference: high`, `model_fallback: ask`다. `apply_changes`는 변경 요청이면 `true`, 검토·설명 요청이면 `false`다.
+기본값은 `artifact_scope: diff`, `max_rounds: 3`, `model_preference: strongest_available`, `reasoning_preference: high`, `model_fallback: ask`, `allow_chat_rename: auto`다. `apply_changes`는 변경 요청이면 `true`, 검토·설명 요청이면 `false`다. `allow_chat_rename: auto`는 이 스킬이 만든 대화만 변경하고 기존 대화는 보존한다.
 
 모델·추론 설정은 모든 모드에서 실제 브라우저에 보이는 컨트롤만 사용한다. `strongest_available`와 `high`는 보이는 범위의 최고 옵션을 선택하고, `named`는 `model_name`과 정확히 일치하는 옵션만 선택한다. 찾지 못하면 `model_fallback`을 적용하고 실제 선택값을 기록한다.
 
@@ -46,10 +46,11 @@ review_chat_url: null
 ## 실행 순서
 
 1. 입력과 브라우저 전송 범위를 확인한다.
-2. 모드 표에 따라 필요한 참조 파일을 읽고 검토 대화를 준비한다.
-3. 첫 검토 대화가 정해지면 같은 탭·대화를 라운드마다 재사용한다.
-4. 독립 관점·전문 검토·컨텍스트 과대일 때만 새 대화로 교체한다.
-5. `auto`와 `review` 모드에서만 `finalize.md`의 결과 계약으로 종료하고 완료 기준을 확인한다.
+2. 사용자가 특정 인앱 브라우저 탭을 명시하면 새 탭보다 우선한다. 주변 UI에 열려 있다는 사실만으로 탭을 선택하지 않는다.
+3. 모드 표에 따라 필요한 참조 파일을 읽고 검토 대화를 준비한다.
+4. 첫 검토 대화가 정해지면 같은 탭·대화를 라운드마다 재사용한다.
+5. 독립 관점·전문 검토·컨텍스트 과대일 때만 새 대화로 교체한다.
+6. `auto`와 `review` 모드에서만 `finalize.md`의 결과 계약으로 종료하고 완료 기준을 확인한다.
 
 기존 원본 Codex 대화는 보존한다. 브라우저 탭과 ChatGPT 대화를 혼동하지 않으며, 새 검토 대화는 원본과 분리한다.
 
@@ -79,6 +80,6 @@ INIT ─┬→ LOGIN_REQUIRED
                └────→ BLOCKED
 ```
 
-상태와 함께 `review_chat_url`, `rounds_used`, `remaining_findings`를 유지한다. 가능한 상태는 `READY`, `REVIEWING`, `DONE`, `LOGIN_REQUIRED`, `NEEDS_USER_DECISION`, `BLOCKED`다. `LOGIN_REQUIRED`에서는 사용자 로그인 후 같은 작업을 재개할 수 있게 현재 탭과 다음 작업을 설명한다.
+상태와 함께 `review_chat_url`, `chat_origin`, `conversation_summary`, `rounds_used`, `remaining_findings`를 유지한다. 가능한 상태는 `READY`, `REVIEWING`, `DONE`, `LOGIN_REQUIRED`, `NEEDS_USER_DECISION`, `BLOCKED`다. `LOGIN_REQUIRED`에서는 사용자 로그인 후 같은 작업을 재개할 수 있게 현재 탭과 다음 작업을 설명한다.
 
 최종 결과 형식과 제목 변경 상태는 `finalize.md`의 계약을 따른다. `SUCCESS`는 완료 기준을 만족하고 blocking finding이 없을 때만 사용한다. 남은 위험은 `PARTIAL`, 사용자 선택은 `NEEDS_USER_DECISION`, 실행 차단은 `FAILED`다.

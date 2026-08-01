@@ -8,6 +8,8 @@
 status: SUCCESS | PARTIAL | NEEDS_USER_DECISION | FAILED
 state: DONE | NEEDS_USER_DECISION | BLOCKED
 review_chat_url: "..."
+chat_origin: selected_open_tab | supplied_url | created_by_skill
+conversation_summary: ""
 chat_rename_status: RENAMED | UNAVAILABLE | FAILED | SKIPPED
 selected_model: "..."
 selected_reasoning_level: "..."
@@ -30,6 +32,7 @@ handoff_prompt: ""
 - 남은 위험
 - 사용자 판단이 필요한 항목
 - `review_chat_url`
+- 기존 대화를 사용했다면 `conversation_summary`
 - 실제 선택된 모델과 추론 수준
 - 추천 채팅명
 
@@ -43,7 +46,7 @@ YYYY-MM-DD | 작업내용 | PARTIAL
 YYYY-MM-DD | 작업내용 | NEEDS_USER_DECISION
 ```
 
-`allow_chat_rename: false`이면 변경하지 않고 `chat_rename_status: SKIPPED`를 기록한다. `true`일 때만 해당 검토 채팅의 최종화 단계에서 채팅명 변경을 한 번 시도한다. 같은 채팅의 다음 라운드에서는 다시 바꾸지 않는다. 독립 검토로 새 채팅을 만들면 그 새 채팅을 최종화할 때 한 번 변경한다.
+`allow_chat_rename: auto`이면 `chat_origin: created_by_skill`인 대화만 변경한다. `selected_open_tab`과 `supplied_url`은 사용자가 현재 요청에서 `allow_chat_rename: true`를 명시하지 않는 한 보존하고 `chat_rename_status: SKIPPED`를 기록한다. 변경이 허용되면 최종화 단계에서 한 번만 시도하며 같은 채팅의 다음 라운드에서는 다시 바꾸지 않는다.
 
 변경 절차:
 

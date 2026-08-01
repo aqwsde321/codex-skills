@@ -5,22 +5,27 @@
 ## 절차
 
 1. `allow_browser_review`가 `true`인지 확인한다. 아니면 브라우저를 열지 말고 `FAILED`를 반환한다.
-2. `SKILL.md`가 지정한 인앱 브라우저 스킬의 인증 세션은 재사용하되, 현재 Codex 원본 대화와 분리된 새 브라우저 탭을 사용한다.
-3. `review_chat_url`이 있으면 새 탭에서 해당 대화로 이동하고, 없으면 새 탭에서 `https://chatgpt.com/`을 연다. 현재 Codex 대화 탭은 탐색하거나 검토 대상으로 사용하지 않는다.
-4. 로그인 상태를 눈에 보이는 페이지 상태로 확인한다.
-5. 로그인되어 있지 않으면 자격 증명을 입력하지 말고 다음을 반환한다.
+2. `SKILL.md`가 지정한 인앱 브라우저 스킬로 대상을 다음 순서로 정한다.
+   - 사용자가 특정 열린 ChatGPT 탭을 명시함: 그 탭을 인계받아 같은 탭을 사용한다.
+   - `review_chat_url`이 있음: 해당 URL의 탭을 재사용하거나 별도 탭에서 연다.
+   - 둘 다 없음: `auto` 또는 `bootstrap` 모드에서만 새 탭으로 `https://chatgpt.com/`을 연다.
+3. 주변 UI에 열려 있다는 사실만으로 기존 탭을 선택하지 않는다. 명시된 탭은 `https://chatgpt.com/c/` 대화인지 확인하고, 홈이나 다른 페이지면 `NEEDS_USER_DECISION`을 반환한다.
+4. 기존 대화를 사용하면 `chat_origin`을 `selected_open_tab` 또는 `supplied_url`로 기록하고 새 대화를 만들지 않는다. 새 대화를 만들면 `created_by_skill`로 기록한다.
+5. 로그인 상태를 눈에 보이는 페이지 상태로 확인한다.
+6. 로그인되어 있지 않으면 자격 증명을 입력하지 말고 다음을 반환한다.
 
 ```yaml
 state: LOGIN_REQUIRED
 next_action: "인앱 브라우저에서 ChatGPT에 로그인한 뒤 같은 작업을 재개하세요."
 ```
 
-6. 사용자가 로그인한 뒤 페이지를 다시 확인한다.
-7. 새 대화를 만들기 전에 `SKILL.md`의 모델·추론 설정 규칙을 적용한다.
-8. `review_chat_url`이 없었던 최초 실행이면 `allow_new_chat: true`인지 확인한다. `false`이면 새 대화를 만들지 말고 `NEEDS_USER_DECISION`을 반환한다.
-9. 허용된 경우 새 ChatGPT 대화를 만든다.
-10. 새 대화의 URL과 실제 선택된 모델·추론 수준을 기록한다.
-11. 이후 검토 라운드에서는 이 URL과 같은 탭·대화를 재사용한다.
+7. 사용자가 로그인한 뒤 페이지를 다시 확인한다.
+8. `SKILL.md`의 모델·추론 설정 규칙을 적용한다.
+9. 기존 대화 대상이 없고 `mode: review`이면 새 대화를 만들지 말고 `FAILED`와 `BLOCKED`를 반환한다.
+10. 새 대화가 필요하면 `allow_new_chat: true`인지 확인한다. `false`이면 `NEEDS_USER_DECISION`을 반환한다.
+11. 허용된 경우 새 ChatGPT 대화를 만든다.
+12. 대화 URL과 실제 선택된 모델·추론 수준을 기록한다.
+13. 이후 검토 라운드에서는 이 URL과 같은 탭·대화를 재사용한다.
 
 ## Bootstrap 반환
 
@@ -30,6 +35,7 @@ next_action: "인앱 브라우저에서 ChatGPT에 로그인한 뒤 같은 작�
 status: SUCCESS | FAILED | NEEDS_USER_DECISION
 state: READY | LOGIN_REQUIRED | BLOCKED
 review_chat_url: "..."
+chat_origin: selected_open_tab | supplied_url | created_by_skill
 selected_model: "..."
 selected_reasoning_level: "..."
 handoff_prompt: ""
