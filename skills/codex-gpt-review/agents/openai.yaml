@@ -1,0 +1,7 @@
+interface:
+  display_name: "Codex-GPT 상호검증"
+  short_description: "Codex 결과물을 웹GPT와 교차 검토하고 채팅 제목 정리"
+  default_prompt: "Use $codex-gpt-review to review the current change set in a dedicated ChatGPT conversation, resolve evidence-backed findings, and rename that review chat after finalization when allowed."
+
+policy:
+  allow_implicit_invocation: false
