@@ -1,12 +1,14 @@
 # Codex Skills
 
-자주 쓰는 workflow만 유지하는 Codex skill 모음이다. Matt Pocock 원본을 최소 포팅한 5개와 프로젝트 고유 skill을 함께 둔다.
+자주 쓰는 workflow만 유지하는 Codex skill 모음이다. Matt Pocock 원본을 최소 포팅한 7개와 프로젝트 고유 skill을 함께 둔다.
 
 ## Skills
 
 | Skill | 한국어 호출어 | 용도 |
 | --- | --- | --- |
 | `grill-me` + `grilling` | `설계리뷰` | 계획의 미확정 결정을 한 질문씩 검증한다. |
+| `domain-modeling` | `도메인모델링`, `도메인 용어집` | 확정된 프로젝트 고유 용어와 드문 아키텍처 결정을 기록한다. |
+| `wayfinder` | `웨이파인더` | 한 task에 담기지 않는 프로젝트를 결정 지도와 티켓으로 탐색한다. |
 | `diagnosing-bugs` | `진단` | 재현 가능한 red-capable feedback loop부터 버그 원인을 좁힌다. |
 | `tdd` | `TDD` | 합의한 seam에서 한 테스트와 한 구현의 vertical slice를 반복한다. |
 | `code-review` | `코드리뷰` | fixed point부터 `HEAD`와 현재 작업트리까지 Standards와 Spec을 병렬 리뷰한다. |
@@ -20,13 +22,15 @@
 
 ## Upstream Scope
 
-아래 디렉터리는 `mattpocock/skills@9603c1cc8118d08bc1b3bf34cf714f62178dea3b`를 기준으로 한 Codex 포팅본이다.
+아래 5개 디렉터리는 `mattpocock/skills@9603c1cc8118d08bc1b3bf34cf714f62178dea3b`를 기준으로 한 Codex 포팅본이다.
 
 - `grill-me`
 - `grilling`
 - `diagnosing-bugs`
 - `tdd`
 - `code-review`
+
+`wayfinder`와 `domain-modeling`은 `mattpocock/skills@260225724133c4a204489599f04642aa089259a0`를 기준으로 한다. Wayfinder의 map, decision ticket, fog, frontier, claim 구조는 유지하고 tracker는 local Markdown으로 제한한다. 미설치 research 의존성은 Codex sub-agent로 치환한다.
 
 원본의 두 축 구조는 유지하고 Codex tool, 호출 문법, 로컬 context 경로, WIP 범위 누락만 최소 수정한다. 한국어 별칭은 instruction 파일에서만 관리한다.
 
@@ -58,6 +62,7 @@ codex-skills/
     ├── diagnosing-bugs/
     │   └── scripts/
     │       └── hitl-loop.template.sh
+    ├── domain-modeling/
     ├── feature-flow-review/
     ├── grill-me/
     ├── grilling/
@@ -65,6 +70,7 @@ codex-skills/
     │   └── scripts/
     ├── skill-quality-review/
     ├── solution-capture/
+    ├── wayfinder/
     └── tdd/
         ├── mocking.md
         └── tests.md
@@ -101,6 +107,8 @@ cp instructions/skill-shortcuts.md ~/.codex/instructions/
 
 ```text
 $grill-me
+$domain-modeling
+$wayfinder
 진단
 TDD
 코드리뷰 main

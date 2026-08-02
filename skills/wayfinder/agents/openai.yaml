@@ -1,0 +1,7 @@
+interface:
+  display_name: "Wayfinder"
+  short_description: "Map uncertain work into decision tickets"
+  default_prompt: "Use $wayfinder to map this large uncertain project into decision tickets."
+
+policy:
+  allow_implicit_invocation: false

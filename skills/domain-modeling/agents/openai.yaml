@@ -1,0 +1,7 @@
+interface:
+  display_name: "Domain Modeling"
+  short_description: "Sharpen project terms and domain decisions"
+  default_prompt: "Use $domain-modeling to capture the agreed project language in CONTEXT.md."
+
+policy:
+  allow_implicit_invocation: false
