@@ -2,9 +2,12 @@ from __future__ import annotations
 
 
 GENERATOR = "project-context"
-GENERATOR_VERSION = "37"
-SCHEMA_VERSION = 2
-COVERAGE_VERSION = 2
-DOMAIN_INVENTORY_VERSION = 11
-DOMAIN_PLAN_RESOLUTIONS = frozenset({"pending", "concept", "backlog", "ignored"})
-DOMAIN_RECORDED_RESOLUTIONS = frozenset({"concept", "backlog", "ignored"})
+GENERATOR_VERSION = "39"
+SCHEMA_VERSION = 3
+PLAN_SCHEMA_VERSION = 1
+INVENTORY_VERSION = 1
+
+ROUTE_TYPES = frozenset({"guide", "search"})
+PLAN_RESOLUTIONS = frozenset({"pending", *ROUTE_TYPES, "excluded"})
+RECORDED_RESOLUTIONS = frozenset({*ROUTE_TYPES, "excluded"})
+EXCLUDED_REASON_CODES = frozenset({"detector_false_positive"})

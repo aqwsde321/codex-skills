@@ -54,15 +54,38 @@ FORCED_SPLIT_ROOTS = {
     "src",
 }
 UNAMBIGUOUS_ARTIFACT_SEGMENTS = {
+    ".dart_tool",
+    ".build",
     ".gradle",
+    ".git",
     ".idea",
+    ".mypy_cache",
     ".next",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".terraform",
+    ".tox",
     ".venv",
     ".vscode",
+    "__pycache__",
+    "generated",
+    "generated-sources",
     "node_modules",
     "venv",
 }
 AMBIGUOUS_ARTIFACT_SEGMENTS = {"coverage", "dist", "out", "target"}
+STRUCTURAL_ARTIFACT_SEGMENTS = {"build", "deriveddata", "pods"}
+DOTNET_ARTIFACT_SEGMENTS = {"bin", "obj"}
+ARTIFACT_DESCENDANT_SEGMENTS = {
+    "classes",
+    "debug",
+    "lcov-report",
+    "release",
+    "reports",
+    "test-results",
+    "tmp",
+}
+MODULE_CONTAINER_ROOTS = {"apps", "cmd", "modules", "packages", "services"}
 SOURCE_TREE_SEGMENTS = {
     "app",
     "apps",
@@ -88,8 +111,12 @@ BINARY_SUFFIXES = {
     ".a",
     ".avi",
     ".class",
+    ".bin",
+    ".db",
     ".dylib",
+    ".dll",
     ".eot",
+    ".exe",
     ".flac",
     ".gif",
     ".gz",
@@ -104,8 +131,12 @@ BINARY_SUFFIXES = {
     ".o",
     ".otf",
     ".pdf",
+    ".pyc",
+    ".pyo",
     ".png",
     ".so",
+    ".sqlite",
+    ".sqlite3",
     ".tar",
     ".tgz",
     ".ttf",
@@ -117,11 +148,16 @@ BINARY_SUFFIXES = {
     ".zip",
 }
 SECRET_BASENAMES = {
+    ".dockercfg",
     ".env",
+    ".envrc",
+    ".htpasswd",
     ".dockerconfigjson",
     "credentials",
     "credentials.json",
+    "kubeconfig",
     "id_dsa",
+    "id_ecdsa",
     "id_ed25519",
     "id_rsa",
     "secrets.json",
@@ -141,7 +177,19 @@ HIDDEN_SECRET_DIRECTORIES = {
     ".secrets",
     ".ssh",
 }
-SECRET_CONFIG_TOKENS = {"credential", "credentials", "secret", "secrets", "token"}
+SECRET_CONFIG_TOKENS = {
+    "cookie",
+    "cookies",
+    "credential",
+    "credentials",
+    "passwd",
+    "password",
+    "passwords",
+    "secret",
+    "secrets",
+    "token",
+    "tokens",
+}
 SECRET_CONFIG_PHRASES = {
     "api-key",
     "apikey",
@@ -263,12 +311,26 @@ SECRET_SUFFIXES = {
     ".ppk",
 }
 MANAGED_CONTEXT_ENTRYPOINTS = {"AGENTS.md", "CLAUDE.md"}
-VENDORED_TOP_LEVEL_ROOTS = {"third-party", "third_party", "vendor", "vendored"}
+VENDORED_TOP_LEVEL_ROOTS = {
+    "third-party",
+    "third_party",
+    "thirdparty",
+    "vendor",
+    "vendored",
+}
+UNAMBIGUOUS_VENDORED_SEGMENTS = {
+    "third-party",
+    "third_party",
+    "thirdparty",
+    "vendored",
+}
 
 
-def committed_tree_paths(root, commit: str) -> list[str]:
+def committed_tree_entries(
+    root, commit: str
+) -> dict[str, tuple[str, str, str]]:
     completed = subprocess.run(
-        ["git", "--no-pager", "ls-tree", "-r", "-z", "--name-only", commit],
+        ["git", "--no-pager", "ls-tree", "-r", "-z", "--full-tree", commit],
         cwd=root,
         check=False,
         stdout=subprocess.PIPE,
@@ -277,11 +339,19 @@ def committed_tree_paths(root, commit: str) -> list[str]:
     if completed.returncode != 0:
         message = completed.stderr.decode("utf-8", errors="backslashreplace").strip()
         raise ValueError(f"cannot inventory committed tree {commit}: {message}")
-    return sorted(
-        path.decode("utf-8", errors="surrogateescape")
-        for path in completed.stdout.split(b"\0")
-        if path
-    )
+    entries: dict[str, tuple[str, str, str]] = {}
+    for record in completed.stdout.split(b"\0"):
+        meta, separator, path = record.partition(b"\t")
+        fields = meta.decode("ascii", errors="replace").split()
+        if separator and len(fields) == 3 and fields[0] != "120000" and fields[1] == "blob":
+            mode, _, oid = fields
+            decoded = path.decode("utf-8", errors="surrogateescape")
+            entries[decoded] = (decoded, mode, oid)
+    return dict(sorted(entries.items()))
+
+
+def committed_tree_paths(root, commit: str) -> list[str]:
+    return list(committed_tree_entries(root, commit))
 
 
 def _normalized_sensitive_name(value: str) -> str:
@@ -311,12 +381,141 @@ def is_context_relevant_path(path: str) -> bool:
         for part in parts[:-1]
     ):
         return False
+    if len(parts) > 1 and tuple(part.casefold() for part in parts[:2]) in {
+        ("bin", "main"),
+        ("bin", "test"),
+    }:
+        return False
     if parts[0].casefold() in VENDORED_TOP_LEVEL_ROOTS:
         return False
     basename = parts[-1]
     lowered = basename.lower()
     suffix = PurePosixPath(lowered).suffix
     lowered_directories = [part.lower() for part in parts[:-1]]
+    framework_route_file = lowered in {
+        "default.js",
+        "default.jsx",
+        "default.ts",
+        "default.tsx",
+        "error.js",
+        "error.jsx",
+        "error.ts",
+        "error.tsx",
+        "layout.js",
+        "layout.jsx",
+        "layout.ts",
+        "layout.tsx",
+        "loading.js",
+        "loading.jsx",
+        "loading.ts",
+        "loading.tsx",
+        "not-found.js",
+        "not-found.jsx",
+        "not-found.ts",
+        "not-found.tsx",
+        "page.js",
+        "page.jsx",
+        "page.ts",
+        "page.tsx",
+        "route.js",
+        "route.ts",
+        "template.js",
+        "template.jsx",
+        "template.ts",
+        "template.tsx",
+    }
+    framework_route = framework_route_file and (
+        lowered_directories[:1] == ["app"]
+        or lowered_directories[:2] == ["src", "app"]
+    )
+    if any(
+        part in UNAMBIGUOUS_VENDORED_SEGMENTS
+        for part in lowered_directories
+    ):
+        return False
+    if any(
+        part == "vendor"
+        and not framework_route
+        and (
+            (
+                bool(lowered_directories)
+                and lowered_directories[0] in {"assets", "public", "static", "web"}
+            )
+            or (
+                bool(lowered_directories)
+                and lowered_directories[0] in {"resources", "webapp", "wwwroot"}
+            )
+            or any(
+                lowered_directories[offset : offset + 3]
+                in (["src", "main", "resources"], ["src", "main", "webapp"])
+                for offset in range(max(0, index - 2))
+            )
+            or (
+                bool(
+                    set(lowered_directories[:index])
+                    & {"assets", "public", "static", "wwwroot"}
+                )
+            )
+            or (
+                index + 1 < len(lowered_directories)
+                and (
+                    lowered_directories[index + 1] == "modules.txt"
+                    or "." in lowered_directories[index + 1]
+                    or lowered_directories[index + 1]
+                    in {"node_modules", "packages", "pkg"}
+                )
+            )
+            or (
+                (index + 1 < len(lowered_directories) and suffix == ".go")
+                or PurePosixPath(lowered).stem
+                in {"bootstrap", "dependency", "jquery", "lib", "library", "react"}
+                or ".min." in lowered
+            )
+            or (index == len(lowered_directories) - 1 and lowered == "modules.txt")
+        )
+        for index, part in enumerate(lowered_directories)
+    ):
+        return False
+    for index, part in enumerate(lowered_directories):
+        if (
+            index == 2
+            and lowered_directories[0] in MODULE_CONTAINER_ROOTS
+            and part in {*AMBIGUOUS_ARTIFACT_SEGMENTS, "build"}
+            and not (part == "build" and framework_route_file)
+        ):
+            return False
+        descendants = lowered_directories[index + 1 :]
+        artifact_shaped = bool(
+            set(descendants) & ARTIFACT_DESCENDANT_SEGMENTS
+            or lowered.startswith(("generated.", "assemblyinfo."))
+            or suffix in BINARY_SUFFIXES
+        )
+        if part in DOTNET_ARTIFACT_SEGMENTS and artifact_shaped:
+            return False
+        if part in {*AMBIGUOUS_ARTIFACT_SEGMENTS, "build"} and artifact_shaped:
+            return False
+    for index, part in enumerate(lowered_directories):
+        if part not in STRUCTURAL_ARTIFACT_SEGMENTS:
+            continue
+        preceding = lowered_directories[:index]
+        if (
+            part == "build"
+            and index == 1
+            and preceding[0] in {"backend", "client", "frontend", "server"}
+        ):
+            return False
+        if (
+            part == "build"
+            and preceding
+            and preceding[0] in SOURCE_TREE_SEGMENTS | FORCED_SPLIT_ROOTS
+            and suffix in CODE_SUFFIXES
+        ):
+            continue
+        if not any(
+            source in {"src", "source", "lib", "test", "tests"}
+            for source in preceding
+        ):
+            return False
     for index, part in enumerate(lowered_directories):
         if part not in AMBIGUOUS_ARTIFACT_SEGMENTS:
             continue
@@ -342,7 +541,12 @@ def is_context_relevant_path(path: str) -> bool:
             or any(source in SOURCE_TREE_SEGMENTS for source in preceding)
         ):
             return False
-    if lowered == ".ds_store" or lowered in SECRET_BASENAMES:
+    if (
+        lowered == ".ds_store"
+        or lowered in SECRET_BASENAMES
+        or lowered.startswith(".env")
+        or lowered.endswith((".tfstate", ".tfstate.backup", ".tfvars"))
+    ):
         return False
     if any(
         lowered == dotfile or lowered.startswith(f"{dotfile}.")
@@ -360,12 +564,10 @@ def is_context_relevant_path(path: str) -> bool:
         return False
     if any(
         lowered == key_name or lowered.startswith(f"{key_name}.")
-        for key_name in ("id_dsa", "id_ed25519", "id_rsa")
+        for key_name in ("id_dsa", "id_ecdsa", "id_ed25519", "id_rsa")
     ):
         return False
     if suffix == ".env":
-        return False
-    if lowered.startswith(".env.") and lowered != ".env.example":
         return False
     stem = PurePosixPath(basename).stem
     source_document = suffix in SOURCE_DOCUMENT_SUFFIXES

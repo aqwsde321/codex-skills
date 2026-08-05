@@ -1,79 +1,116 @@
 # 검증
 
+## 목차
+
+- [성공 기준](#성공-기준)
+- [구조와 안전](#구조와-안전)
+- [Route 계약](#route-계약)
+- [Metadata schema v3](#metadata-schema-v3)
+- [Resolution 계약](#resolution-계약)
+- [Agent와 worktree](#agent와-worktree)
+- [Warning](#warning)
+- [실패 처리](#실패-처리)
+- [변경 검증](#변경-검증)
+
 ## 성공 기준
 
 ```bash
-python3 -B <skill-dir>/scripts/validate_project_context.py .
+python3 -B <skill-dir>/scripts/project_context_update.py validate .
 ```
 
-exit 0만 완료다. warning은 보고하지만 완료를 막지 않는다. error를 warning으로 낮추거나 metadata를 수동 편집해 우회하지 않는다.
+exit 0만 완료다. warning은 보고하지만 완료를 막지 않는다. metadata나 generated index를 수동 편집해 오류를 우회하지 않는다.
 
-## 오류 검사
+## 구조와 안전
 
 - managed path와 parent가 symlink가 아님
-- `_plan.md` 없음
-- metadata `history_hash`와 `HISTORY.md` 존재·내용이 일치하고 generated marker·preamble·전체 entry 형식이 유효함
-- 홈과 metadata 존재
-- schema v2, current generator version
-- 홈과 metadata의 canonical full `source_commit`, metadata `reviewed_commit`과 올바른 ancestry
-- 홈 `source_commit`이 현재 `HEAD` history에 속함
-- 홈 `updated_at`의 UTC millisecond 형식
-- 홈 frontmatter source와 metadata source 일치
-- 홈→area index→concept 최대 2단계
-- 빈 area index와 평면/deep concept 없음
-- concept `type`, `title`, `description`, `read_when` 완전
-- concept title이 전체 wiki에서 대소문자 무시 기준으로 유일함
-- area index `generated_by`, `title`, `description`, `read_when` 완전
-- generated index marker와 metadata 기반 렌더링 일치
-- 홈 mode와 실제 page 구조 일치
-- 홈 body 4,000자 이하
-- 홈·concept에 `## 근거`가 있고 각 source link는 홈 `source_commit` tree에 존재
-- repo 밖 링크, absolute host path, broken internal link 없음
-- private key, access key, secret-looking assignment 없음
-- basename이 `.env`로 끝나는 credential 후보가 coverage·domain inventory에 없음
-- top-level `vendor/`, `vendored/`, `third_party/`, `third-party/` dependency tree가 coverage·domain inventory에 없음
-- metadata `pages`, `indexes`, `doc_sources`, `doc_hashes`, `index_hashes`, `content_hash`가 현재 tree와 일치
-- unmapped resolution 구조와 reason 유효
-- coverage version과 `reviewed_commit` tree의 candidate ID·membership fingerprint가 일치하고 모든 resolution이 근거와 함께 해소됨
-- Spring domain inventory version과 `reviewed_commit` tree의 candidate ID·membership fingerprint가 일치하고 모든 후보가 전용 concept, backlog, ignored 중 하나로 해소됨
-- top-level agent marker가 하나이며 current
-- worktree 공유 시 canonical 문서가 regular file이고 consumer가 같은 Git common directory에 등록되어 있으며 agent marker가 상대 링크를 사용함
+- 홈과 `.metadata.json`이 regular file로 존재함
+- `_plan.json`, 구 `_plan.md`, 구 `HISTORY.md`가 최종 상태에 없음
+- route가 `docs/project-context/<area>/<route>.md` 깊이에만 존재함
+- route 없는 area index가 없음
+- 홈 → area index → route 최대 2단계
+- single-page 홈은 `id: home`, `type: guide` route 계약을 만족함
+- multi-page 홈에는 route 전용 frontmatter가 없음
+- generated 홈·area index marker가 deterministic rendering과 일치함
+- multi-page 홈의 visible `## 컨텍스트 인덱스`가 정확히 하나임
+- repo 밖 link, host absolute path, private key, access key, secret-looking assignment가 없음
 
-## 경고
+vendor·generated·credential·secret path는 candidate inventory 전에 제외돼야 한다. 제외 대상이 candidate로 들어왔거나 민감 파일을 읽어야만 검증되는 상태면 실패다.
 
-- 근거와 판단 정보가 부족한 얇은 concept
-- 다른 concept와 의미 관계가 없는 semantic orphan
-- persistent commit hash 목록 의심
-- 홈 권장 section 누락
-- project-context 문서나 top-level agent 진입점이 Git ignore 대상이고 미추적 상태인 `local-only` warning
+## Route 계약
 
-semantic orphan warning은 링크 수를 강제하지 않는다. 링크만 있거나 label 뒤에 링크만 나열한 navigation 목록은 관계로 세지 않는다. 독립 page가 의도적이면 warning을 완료 보고에 남긴다.
+모든 route에서 확인한다.
 
-source link 검증은 current worktree 파일 존재 여부가 아니라 홈 `source_commit` tree를 기준으로 한다. worktree에서 삭제·수정된 tracked source는 해당 tree 내용으로 유효하고, 그 이후 commit이나 untracked source에만 있는 파일을 가리키는 링크는 broken link다. plan의 `반영하지 않은 워크트리 소스`는 오류가 아니며 metadata 기준점에 포함되지 않는다.
+- `id`, `type`, `title`, `description`, `read_when`, 비어 있지 않은 `user_terms`
+- `id`가 전역에서 유일하고 `type`이 `guide|search`
+- term이 JSON-compatible string array이며 배열 안에 정규화 중복이 없음
+- 첫 `user_terms`의 단독 lookup이 자기 route를 유일하게 선택함
+- `canonical_terms`와 `context_path`가 함께 선언됨
+- 각 canonical term이 pinned glossary의 `**정확한 용어**:` 블록과 정확히 한 번 일치함
+- guide는 정확한 `## 근거`, search는 정확한 `## 시작 위치`, `## 검색법`, `## 검증 위치`, `## 근거`를 가짐
+- source scope section에 top-level repo-relative bullet link가 하나 이상 있음
+- `## 근거`에 pinned `source_commit`에서 존재하는 top-level repo-relative bullet link가 하나 이상 있음
+- scope가 pinned Git tree에서 실제 file 또는 directory로 확인됨
+- 선언한 모든 `code_terms`가 route scope의 pinned `reviewed_commit` source에서 identifier 경계로 확인됨
 
-coverage 검증은 metadata의 `reviewed_commit` tree를 기준으로 candidate를 다시 만든다. `documented`는 candidate member source를 가리키는 홈·concept의 `## 근거`, `backlog`는 홈 backlog 한 항목의 candidate member source와 사유, `ignored`는 구체적 reason이 필요하다. 누락·중복·extra candidate, fingerprint 불일치, `pending`은 오류다.
+guide scope는 `## 근거`, search scope는 `## 시작 위치`에서만 계산한다. 다른 section, inline link, sub-bullet은 scope를 넓히지 않는다.
 
-Spring domain 검증도 `reviewed_commit` tree에서 후보를 다시 만든다. `concept`는 실제 concept page와 후보 member `## 근거`가 필요하며 같은 page를 둘 이상의 후보가 공유할 수 없다. `backlog`는 홈 backlog의 후보 member 근거와 사유, `ignored`는 구체적 reason이 필요하다. 누락·extra·fingerprint 불일치·`pending`은 오류다.
+## Metadata schema v3
 
-## 최종 확정 실패 처리
+다음을 현재 문서와 pinned tree에서 다시 계산해 일치시킨다.
 
-candidate validation 실패 시 generated index, `HISTORY.md`, metadata, plan을 실행 전 상태로 복구한다. 문제를 수정하고 같은 snapshot 기준으로 finalize를 다시 실행한다.
+- current generator와 `schema_version: 3`, current `inventory_version`
+- canonical full `source_commit`, `reviewed_commit`, 올바른 ancestry
+- 홈 frontmatter의 `source_commit`·mode와 metadata 일치
+- `primary_doc`, `pages`, `indexes`
+- 정규화된 `route_index`
+- `route_dependencies`, `source_map`
+- `doc_hashes`, `index_hashes`, `content_hash`
+- `resolutions`
 
-최종 on-disk validation 실패 시 helper가 generated index, `HISTORY.md`, 이전 metadata, 삭제한 plan을 모두 실행 전 상태로 복구한다. 문제를 수정한 뒤 다시 finalize한다.
+`source_commit`은 `reviewed_commit`과 current `HEAD` history 안에 있어야 한다. `reviewed_commit`은 current `HEAD`의 ancestor여야 한다. mutable ref나 short SHA는 허용하지 않는다.
 
-## 안전 경계 검증
+route dependency fingerprint는 `route_id`, `type`, source blob, `code_terms`, glossary path와 exact canonical block을 다시 계산한다. route 문서만 그대로이고 이 중 하나가 바뀌어도 stale다.
 
-helper는 고정 경로만 쓴다.
+## Resolution 계약
 
-- `docs/project-context.md`
-- `docs/project-context/`
-- `docs/project-context/.metadata.json`
-- `docs/project-context/HISTORY.md`
-- `docs/project-context/_plan.md`
-- top-level agent marker
+metadata resolution ID는 current `reviewed_commit` candidate와 정확히 같아야 한다. 누락, extra, 중복, fingerprint 불일치, `pending`은 오류다.
 
-CLI의 `--doc`, `--metadata`, `--plan-path` 같은 managed path override는 지원하지 않는다. repo root는 실제 Git top-level과 같아야 한다. destination collision, non-regular file, symlink tree는 write 전에 실패해야 한다.
+- `guide|search`: `target_path`가 같은 type의 existing route이고 `reason_code`, `reason`은 비어 있음
+- coverage: target route scope가 candidate member 전체를 포함함
+- Spring: target route scope가 candidate member 전체를 포함하고 candidate member에 실제 존재하는 route `code_term`이 하나 이상 있음. 같은 업무 흐름의 candidate는 이 조건으로 route 공유 가능
+- route: 자기 route로 해소됨
+- `excluded`: target은 비어 있고 허용된 reason code와 구체적 reason이 있음
 
-Git ignore 대상 managed path는 write 실패가 아니다. helper는 `.gitignore`를 수정하지 않고 로컬 파일을 유지한다. validator는 Git에 이미 추적된 파일을 shared로 보고, ignore 대상인 미추적 파일에만 clone·commit에 포함되지 않는다는 `local-only` warning을 반환한다.
+현재 허용 excluded reason code는 `detector_false_positive`다. 새 candidate, fingerprint 변경, inventory version 변경이 이전 완료 상태를 자동 승계하면 오류다.
 
-현재 worktree의 project-context 문서와 marked agent 안내는 managed write 대상이다. 사용자가 worktree 공유를 명시한 경우에만 같은 Git common directory에 등록된 worktree의 marked agent 안내도 대상이다. 자동 탐색된 invalid 경로는 건너뛰고 삭제하거나 prune하지 않는다. 그 밖의 미커밋 파일은 helper가 수정하지 않는다.
+## Agent와 worktree
+
+- canonical validator는 존재하는 각 top-level `AGENTS.md`·`CLAUDE.md`에 project-context marker가 정확히 하나씩이고 current runtime guidance와 일치하는지 확인함
+- `--share-worktrees` helper는 shared link가 repo-relative regular non-symlink canonical `docs/project-context.md`를 가리키고 canonical과 consumer가 같은 Git common directory에 등록됐는지 확인함
+- consumer lookup은 shared link를 다시 검증하고 repo-relative source·dependency를 consumer root에 re-root함. canonical source는 직접 읽지 않음
+
+공유 link·등록·re-root 조건은 canonical validator의 repository-wide scan 대상이 아니다. share helper와 consumer lookup의 runtime gate다. 공유 guide는 `source_commit` ancestry와 consumer의 route scope clean 조건을 모두 통과할 때만 신뢰된다.
+
+## Warning
+
+- project-context 또는 top-level agent marker가 ignore 대상인 미추적 파일이라 clone·commit에 전달되지 않는 `local-only`
+- write run에서 제외한 미커밋·untracked source
+- `--share-worktrees` helper가 자동 탐색한 stale·invalid worktree
+
+route 두께, route 간 link 수, semantic orphan은 검증하지 않는다. route 가치는 source scope, term 라우팅, guide 판단 정보 또는 search 재현성으로 평가한다.
+
+## 실패 처리
+
+finalize candidate 또는 최종 검증 실패 시 helper가 generated index, 홈 metadata, 기존 metadata, plan을 복구해야 한다. 문제를 고친 뒤 문서가 달라졌으면 `plan --write`부터 다시 실행한다.
+
+managed path override는 지원하지 않는다. helper가 쓸 수 있는 범위는 `docs/project-context.md`, `docs/project-context/`, top-level marked agent section뿐이다. worktree 공유는 사용자가 명시한 경우에만 등록 consumer marker까지 확장한다.
+
+## 변경 검증
+
+- 날짜: 2026-08-04
+- 관련 파일: `SKILL.md`, `references/*.md`, `scripts/project_context_*.py`, `scripts/validate_project_context.py`, `tests/test_project_context*.py`
+- 명령:
+  - `python3 -B -m unittest discover -s tests`
+  - `python3 -B -m unittest discover -s tests -p 'test_project_context*.py'`
+  - `uv run --script skills/skill-quality-review/scripts/validate_skill_tree.py skills/project-context --quick-validator "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" --json`
+- 결과: 전체 257개, project-context 192개 통과. 공식 skill-creator·skill-tree validator도 통과했다.

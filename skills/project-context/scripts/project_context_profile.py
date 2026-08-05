@@ -1,10 +1,16 @@
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
 from pathlib import PurePosixPath
+
+try:
+    import tomllib
+except ModuleNotFoundError as error:  # Python < 3.11
+    raise SystemExit(
+        "project-context requires Python 3.11+ (stdlib tomllib)"
+    ) from error
 
 from project_context_coverage import committed_tree_paths, is_context_relevant_path
 from project_context_repository import git_show_many
@@ -76,6 +82,11 @@ GRADLE_PROJECTS_ACCESSOR_RE = re.compile(
     r"(?P<path>(?:[.][A-Za-z_][A-Za-z0-9_]*)+)"
 )
 VERSION_CATALOG_SUFFIX = "gradle/libs.versions.toml"
+MULTILINE_INLINE_TABLE_RE = re.compile(
+    r"(?ms)^(?P<prefix>[^\r\n=]+?=\s*\{)[ \t]*\r?\n"
+    r"(?P<body>.*?)"
+    r"^(?P<suffix>[ \t]*\}[ \t]*(?:#[^\r\n]*)?)$"
+)
 MAVEN_SPRING_RE = re.compile(
     r"<groupId>\s*org[.]springframework[.]boot\s*</groupId>\s*"
     r"<artifactId>\s*spring-boot-(?:starter(?:-[^<\s]+)?|dependencies|maven-plugin)\s*</artifactId>",
@@ -286,319 +297,123 @@ def _catalog_plugin_id(value: object) -> str | None:
     return plugin_id
 
 
-def _scan_toml(value: str) -> tuple[str, int, int]:
-    quote = ""
-    escaped = False
-    braces = 0
-    brackets = 0
-    for index, char in enumerate(value):
-        if escaped:
-            escaped = False
-            continue
-        if quote == '"' and char == "\\":
-            escaped = True
-            continue
-        if char in {'"', "'"}:
-            quote = "" if quote == char else char if not quote else quote
-            continue
-        if char == "#" and not quote:
-            return value[:index], braces, brackets
-        if not quote:
-            braces += (char == "{") - (char == "}")
-            brackets += (char == "[") - (char == "]")
-            if braces < 0 or brackets < 0:
-                return value[: index + 1], -1, -1
-    return value, braces, brackets
-
-
-def _without_toml_comment(line: str) -> str:
-    return _scan_toml(line)[0]
-
-
-def _toml_collection_balance(value: str) -> tuple[int, int]:
-    _, braces, brackets = _scan_toml(value)
-    return braces, brackets
-
-
-def _toml_string(value: str) -> str | None:
-    value = value.strip()
-    if not value:
+def _catalog_aliases(
+    section: object,
+    parse_value,
+) -> dict[str, str] | None:
+    if section is None:
+        return {}
+    if not isinstance(section, dict):
         return None
-    if value[0] == "'":
-        match = re.fullmatch(r"'(?P<inner>[^'\r\n]*)'", value)
-        return match.group("inner") if match else None
-    if value[0] != '"' or not re.fullmatch(
-        r'"(?:\\.|[^"\\\r\n])*"', value
-    ):
-        return None
-    index = 1
-    while index < len(value) - 1:
-        if value[index] != "\\":
-            index += 1
-            continue
-        escape = value[index + 1]
-        if escape in {'"', "\\", "b", "t", "n", "f", "r"}:
-            index += 2
-            continue
-        if escape == "u" and re.fullmatch(
-            r"[0-9A-Fa-f]{4}", value[index + 2 : index + 6]
-        ):
-            index += 6
-            continue
-        return None
-    try:
-        parsed = json.loads(value)
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return None
-    return parsed if isinstance(parsed, str) else None
 
+    aliases: dict[str, str] = {}
+    collisions: set[str] = set()
 
-def _toml_value_end(value: str, start: int) -> int | None:
-    if start >= len(value):
-        return None
-    if value[start] in {'"', "'"}:
-        quote = value[start]
-        index = start + 1
-        while index < len(value):
-            if quote == '"' and value[index] == "\\":
-                index += 2
-                continue
-            if value[index] == quote:
-                return index + 1
-            index += 1
-        return None
-    if value[start] in "[{":
-        pairs = {"[": "]", "{": "}"}
-        stack = [pairs[value[start]]]
-        quote = ""
-        index = start + 1
-        while index < len(value):
-            char = value[index]
-            if quote:
-                if quote == '"' and char == "\\":
-                    index += 2
-                    continue
-                if char == quote:
-                    quote = ""
-            elif char in {'"', "'"}:
-                quote = char
-            elif char in pairs:
-                stack.append(pairs[char])
-            elif char in "]}":
-                if not stack or char != stack.pop():
-                    return None
-                if not stack:
-                    return index + 1
-            index += 1
-        return None
-    match = re.match(r"[^\s,]+", value[start:])
-    return start + match.end() if match else None
-
-
-def _toml_inline_table(value: str) -> dict[str, str] | None:
-    value = value.strip()
-    if not value.startswith("{") or not value.endswith("}"):
-        return None
-    body = value[1:-1]
-    fields = {}
-    index = 0
-    while True:
-        while index < len(body) and body[index].isspace():
-            index += 1
-        if index == len(body):
-            return fields
-        key_match = re.match(r"[A-Za-z0-9_.-]+", body[index:])
-        if key_match is None:
-            return None
-        key = key_match.group(0)
-        index += key_match.end()
-        while index < len(body) and body[index].isspace():
-            index += 1
-        if index == len(body) or body[index] != "=" or any(
-            key == previous
-            or key.startswith(previous + ".")
-            or previous.startswith(key + ".")
-            for previous in fields
-        ):
-            return None
-        index += 1
-        while index < len(body) and body[index].isspace():
-            index += 1
-        end = _toml_value_end(body, index)
-        if end is None:
-            return None
-        raw_value = body[index:end]
-        if raw_value.startswith("{") and _toml_inline_table(raw_value) is None:
-            return None
-        if raw_value.startswith("[") and not _toml_string_array(raw_value):
-            return None
-        if (
-            raw_value[0] not in "[{"
-            and _toml_string(raw_value) is None
-            and raw_value not in {"true", "false"}
-        ):
-            return None
-        fields[key] = raw_value
-        index = end
-        while index < len(body) and body[index].isspace():
-            index += 1
-        if index == len(body):
-            return fields
-        if body[index] != ",":
-            return None
-        index += 1
-        if not body[index:].strip():
-            return None
-
-
-def _toml_string_array(value: str) -> bool:
-    value = value.strip()
-    if not value.startswith("[") or not value.endswith("]"):
-        return False
-    body = value[1:-1]
-    index = 0
-    while True:
-        while index < len(body) and body[index].isspace():
-            index += 1
-        if index == len(body):
+    def visit(parts: tuple[str, ...], value: object) -> bool:
+        parsed = parse_value(value)
+        if parsed is not None:
+            if isinstance(value, dict) and not all(
+                _valid_catalog_inline_value(field) for field in value.values()
+            ):
+                return False
+            alias = ".".join(parts)
+            if not alias or not re.fullmatch(r"[A-Za-z0-9_.-]+", alias):
+                return False
+            accessor = _catalog_accessor(alias)
+            if accessor in collisions:
+                return True
+            if accessor in aliases:
+                aliases.pop(accessor)
+                collisions.add(accessor)
+            else:
+                aliases[accessor] = parsed
             return True
-        end = _toml_value_end(body, index)
-        if end is None or _toml_string(body[index:end]) is None:
+        if not isinstance(value, dict) or not value:
             return False
-        index = end
-        while index < len(body) and body[index].isspace():
-            index += 1
-        if index == len(body):
-            return True
-        if body[index] != ",":
-            return False
-        index += 1
+        return all(
+            isinstance(key, str) and visit((*parts, key), nested)
+            for key, nested in value.items()
+        )
+
+    return (
+        aliases
+        if all(visit((alias,), value) for alias, value in section.items())
+        else None
+    )
 
 
-def _toml_assignment(
-    value: str,
-) -> tuple[str, tuple[str, ...], str] | None:
-    raw_key, separator, raw_value = value.partition("=")
-    if not separator or not raw_value.strip():
-        return None
-    raw_key = raw_key.strip()
-    quoted = len(raw_key) >= 2 and raw_key[0] in {'"', "'"}
-    if quoted:
-        key = _toml_string(raw_key)
-        if key is None or not re.fullmatch(r"[A-Za-z0-9_.-]+", key):
-            return None
-        key_path = (key,)
-    else:
-        if not re.fullmatch(
-            r"[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+)*",
-            raw_key,
-        ):
-            return None
-        key = raw_key
-        key_path = tuple(raw_key.split("."))
-    return key, key_path, raw_value.strip()
+def _valid_catalog_inline_value(value: object) -> bool:
+    if isinstance(value, (str, bool)):
+        return True
+    if isinstance(value, list):
+        return all(isinstance(item, str) for item in value)
+    if isinstance(value, dict):
+        return all(_valid_catalog_inline_value(nested) for nested in value.values())
+    return False
 
 
-def _valid_catalog_value(section: str, value: str) -> bool:
-    string_value = _toml_string(value)
-    table_value = _toml_inline_table(value)
-    array_value = _toml_string_array(value)
-    if section == "versions":
-        return string_value is not None or bool(table_value)
-    if section == "bundles":
-        return array_value
-    return string_value is not None or bool(table_value) or array_value
+def _valid_catalog_auxiliary_value(value: object, *, bundle: bool = False) -> bool:
+    if bundle:
+        if isinstance(value, list):
+            return all(isinstance(item, str) for item in value)
+    elif isinstance(value, str):
+        return True
+    elif isinstance(value, dict) and value:
+        return all(_valid_catalog_inline_value(nested) for nested in value.values())
+    if isinstance(value, dict) and value:
+        return all(
+            _valid_catalog_auxiliary_value(nested, bundle=bundle)
+            for nested in value.values()
+        )
+    return False
+
+
+def _normalize_multiline_inline_tables(text: str) -> str:
+    def replacement(match: re.Match[str]) -> str:
+        body = " ".join(line.strip() for line in match.group("body").splitlines())
+        return f"{match.group('prefix')} {body} {match.group('suffix')}"
+
+    # ponytail: preserve only the existing line-start closing-brace extension;
+    # remove it when all supported catalogs use standard single-line inline tables.
+    return MULTILINE_INLINE_TABLE_RE.sub(replacement, text)
 
 
 def _parse_version_catalog(
     text: str,
 ) -> tuple[dict[str, str], dict[str, str]]:
-    aliases = {"plugins": {}, "libraries": {}}
-    collisions = {"plugins": set(), "libraries": set()}
-    section = ""
-    statement = ""
-    seen_sections = set()
-    keys_by_section: dict[str, set[tuple[str, ...]]] = {}
-
-    def add_statement(kind: str, alias: str, raw_value: str) -> bool:
-        inline_table = _toml_inline_table(raw_value)
-        if kind == "plugins":
-            if inline_table is None:
-                return False
-            plugin_id = _toml_string(inline_table.get("id", ""))
-            parsed = _catalog_plugin_id({"id": plugin_id})
-        else:
-            parsed = _toml_string(raw_value)
-            if parsed is None:
-                if inline_table is None:
-                    return False
-                module = _toml_string(inline_table.get("module", ""))
-                group = _toml_string(inline_table.get("group", ""))
-                name = _toml_string(inline_table.get("name", ""))
-                parsed = module or (f"{group}:{name}" if group and name else None)
-            parsed = _catalog_coordinate(parsed)
-        if parsed is None:
-            return False
-        accessor = _catalog_accessor(alias)
-        if accessor in collisions[kind]:
-            return True
-        if accessor in aliases[kind]:
-            aliases[kind].pop(accessor)
-            collisions[kind].add(accessor)
-            return True
-        aliases[kind][accessor] = parsed
-        return True
-
-    def register_key(section_name: str, key_path: tuple[str, ...]) -> bool:
-        existing_paths = keys_by_section.setdefault(section_name, set())
-        if any(
-            key_path[: len(existing)] == existing
-            or existing[: len(key_path)] == key_path
-            for existing in existing_paths
-        ):
-            return False
-        existing_paths.add(key_path)
-        return True
-
-    for raw_line in text.splitlines():
-        line = _without_toml_comment(raw_line).strip()
-        if not statement and re.fullmatch(r"\[[^][]+\]", line):
-            section = line[1:-1].strip()
-            if section in seen_sections:
-                return {}, {}
-            seen_sections.add(section)
-            if section.startswith(
-                ("versions.", "plugins.", "libraries.", "bundles.")
-            ):
-                return {}, {}
-            continue
-        if not line:
-            continue
-        if not statement and "=" not in line:
-            return {}, {}
-        statement = f"{statement} {line}".strip()
-        braces, brackets = _toml_collection_balance(statement)
-        if braces < 0 or brackets < 0:
-            return {}, {}
-        if braces > 0 or brackets > 0:
-            continue
-        assignment = _toml_assignment(statement)
-        if assignment is None:
-            return {}, {}
-        key, key_path, raw_value = assignment
-        if not register_key(section, key_path):
-            return {}, {}
-        if section in aliases:
-            if not add_statement(section, key, raw_value):
-                return {}, {}
-        elif not _valid_catalog_value(section, raw_value):
-            return {}, {}
-        statement = ""
-    if statement:
+    try:
+        catalog = tomllib.loads(_normalize_multiline_inline_tables(text))
+    except tomllib.TOMLDecodeError:
         return {}, {}
-    # ponytail: the deterministic parser accepts conventional catalog assignments;
-    # revisit when multiline string aliases become part of supported Gradle catalogs.
-    return aliases["plugins"], aliases["libraries"]
+
+    versions = catalog.get("versions")
+    bundles = catalog.get("bundles")
+    if (
+        versions is not None
+        and (
+            not isinstance(versions, dict)
+            or not all(
+                _valid_catalog_auxiliary_value(value)
+                for value in versions.values()
+            )
+        )
+    ) or (
+        bundles is not None
+        and (
+            not isinstance(bundles, dict)
+            or not all(
+                _valid_catalog_auxiliary_value(value, bundle=True)
+                for value in bundles.values()
+            )
+        )
+    ):
+        return {}, {}
+
+    plugins = _catalog_aliases(catalog.get("plugins"), _catalog_plugin_id)
+    libraries = _catalog_aliases(catalog.get("libraries"), _catalog_coordinate)
+    if plugins is None or libraries is None:
+        return {}, {}
+    return plugins, libraries
 
 
 def _catalog_root(path: str) -> str | None:

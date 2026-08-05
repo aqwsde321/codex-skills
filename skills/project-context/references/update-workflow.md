@@ -1,176 +1,160 @@
 # 갱신 절차
 
-## 1. 저장소와 기준점 확인
+## 목차
 
-repo root에서 실행한다.
-helper는 `python3 -B`로 실행해 target repo 밖 skill tree에 bytecode cache를 쓰지 않는다.
+- [1. 기준점 고정](#1-기준점-고정)
+- [2. 구조 선택과 조사](#2-구조-선택과-조사)
+- [3. 문서 작성](#3-문서-작성)
+- [4. JSON plan 고정](#4-json-plan-고정)
+- [5. Agent marker와 worktree](#5-agent-marker와-worktree)
+- [6. 확정과 검증](#6-확정과-검증)
+- [Read-only lookup](#read-only-lookup)
+- [제거](#제거)
+
+repo root에서 실행한다. helper는 `python3 -B`로 호출한다.
+
+먼저 `python3`가 3.11+인지 확인한다. 실패하면 3.11+인 다른 실행 파일을 골라 아래 모든 `python3` 자리에 같은 실행 파일을 쓴다.
 
 ```bash
-git rev-parse --show-toplevel
-PROJECT_CONTEXT_SOURCE_COMMIT="$(git rev-parse HEAD)"
-git rev-parse --short "$PROJECT_CONTEXT_SOURCE_COMMIT"
-git status --short --untracked-files=all
-git log --max-count=20 --name-status --oneline "$PROJECT_CONTEXT_SOURCE_COMMIT"
+python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else "project-context requires Python 3.11+")'
 ```
 
-`HEAD` tree는 마지막 커밋의 변경분만 뜻하지 않는다. 해당 시점까지 커밋된 전체 저장소 내용이다. update plan은 이전 `reviewed_commit` 이후 HEAD까지의 모든 커밋을 비교하므로 중간 커밋도 빠지지 않는다.
-
-snapshot은 현재 worktree의 project-context 문서를 수정하기 전에 잡는다.
+## 1. 기준점 고정
 
 ```bash
-PROJECT_CONTEXT_BEFORE_HASH="$(python3 -B <skill-dir>/scripts/project_context_update.py snapshot .)"
+PROJECT_CONTEXT_ROOT="$(git rev-parse --show-toplevel)"
+cd "$PROJECT_CONTEXT_ROOT"
+PROJECT_CONTEXT_HEAD="$(git rev-parse HEAD)"
+git status --short --untracked-files=all
 python3 -B <skill-dir>/scripts/project_context_update.py plan .
 ```
 
-plan의 `source_change_paths`와 영향 page는 committed 변경만 포함한다. 미커밋·untracked source는 계획에 반영하지 않고 `반영하지 않은 워크트리 소스`에 보고한다. dirty source는 중단 사유가 아니며 helper가 수정하지 않는다. 실행 중 `HEAD`가 바뀌면 새 기준점으로 snapshot과 plan부터 다시 시작한다.
+첫 `plan`은 read-only다. pinned `HEAD`의 project profile, route 오류, coverage·Spring·route candidate, 기존 resolution 승계 여부를 확인한다. `HEAD`가 바뀌면 처음부터 다시 실행한다.
 
-`coverage_candidates`는 고정한 `HEAD` 전체 tree에서 만들고 기존 coverage는 metadata의 `reviewed_commit` tree에서 다시 계산한다. candidate ID가 같아도 membership fingerprint가 달라지면 재검토한다. 후보 수가 제한을 넘으면 가장 깊은 공통 directory 안의 sibling부터 병합해 무관한 상위 영역 혼합을 늦춘다. `source_change_paths`는 두 기준점 사이 diff이고 coverage는 전체 저장소 검토 목록이므로 서로 대체하지 않는다.
+미커밋·untracked source는 plan 근거에 넣지 않는다. dirty source는 중단 사유가 아니지만 최종 보고에 남긴다. managed project-context 문서가 ignore 대상이어도 작성할 수 있으며 `.gitignore`는 수정하지 않는다.
 
-기존 홈의 `source_commit`이 현재 `HEAD` ancestry 밖이면 plan은 `reinitialize-diverged-context`를 요구한다. 다른 branch 또는 worktree의 문서를 자동 삭제하거나 현재 history와 병합하지 않는다.
+schema v1·v2, `_plan.md`, `HISTORY.md` migration은 없다. 기존 문서를 유지한 채 자동 승격하지 않는다. 사용자가 clean reset을 승인한 경우에만 구 managed artifact를 제거하고 v3를 새로 만든다.
 
-managed project-context 문서나 `AGENTS.md`·`CLAUDE.md`가 Git ignore 대상이어도 중단하지 않는다. 이미 Git에 추적된 파일은 shared로 유지하고, ignore 대상인 미추적 파일만 로컬 전용으로 생성·갱신한다. `.gitignore`를 수정하지 않는다. 다른 clone이나 CI에 전달되지 않는 미추적 파일은 validator warning으로 완료 보고에 남긴다.
+## 2. 구조 선택과 조사
 
-## 2. 계획 해석
+read-only plan과 [작성 지침](authoring.md)으로 single-page 또는 multi-page, guide 또는 search를 고른다. `project_profile.id`가 `spring`이면 [Spring 조사 지침](spring.md)을 적용한다.
 
-- `create-docs`: 홈과 필요한 concept 생성
-- `migrate-wiki-schema`: migration dry-run 확인 후 apply하고 snapshot·plan 재실행
-- `update-affected-docs`: source link로 연결된 page만 갱신
-- `review-unmapped-changes`: 문서화, backlog, ignore 중 하나로 해소
-- `review-generated-doc-changes`: 현재 context 변경 의도 확인
-- `review-document-structure`: mode, depth, 홈 크기, 빈 area 수정
-- `review-recent-history`: 유효한 이전 기준점이 없어 최근 history 확인
-- `reinitialize-diverged-context`: 다른 Git history의 기존 context를 보존한 채 명시적으로 재초기화
-- `review-repository-coverage`: 전체 tree coverage candidate를 documented, backlog, ignored 중 하나로 해소
-- `review-domain-completeness`: Spring domain candidate를 전용 concept, backlog, ignored 중 하나로 해소
-- `review-local-only-context-drift`: metadata 밖 ignored/untracked context page를 보존 대상으로 검토하거나 제거
-- `no-op`: 문서 본문 변경 없음
-
-`recommended_action`은 주 경로다. `required_actions`는 모두 수행한다. `related_review_candidates`는 incoming/outgoing semantic 1-hop page다. 읽고 실제 영향이 있을 때만 수정한다.
-
-`source_change_paths`가 비어 있어도 `HEAD`에는 이전 파일과 이력이 모두 있다. 이 필드는 전체 source inventory가 아니라 이전 검토 기준점 이후의 committed 변경 목록이다.
-
-`project_profile.id`가 `spring`이면 `project_profile`의 module root, manifest, entrypoint, configuration file, capability, inspection target을 확인하고 [Spring 조사 지침](spring.md)을 적용한다. profile에 없는 다른 framework 규칙을 추론해 추가하지 않는다.
-
-metadata 파일이 없는 init에서는 `write-plan` 이전부터 존재한 ignored/untracked 홈·concept·area index를 로컬 드리프트 검토 대상으로 삼는다. `{}` 또는 해석 불가능한 metadata 파일은 init으로 취급하지 않는다. plan은 작성 시점의 metadata 파일 유무와 기존 경로 fingerprint를 고정한다. 빈 plan 기준점 이후 이번 init이 생성한 문서는 자동으로 현재 run 생성물로 구분하며, 기존 경로를 resolution block에서 삭제하거나 plan 작성 뒤 metadata를 제거하면 실패한다. 기존 로컬 위키가 있다면 reviewed와 사유를 남기거나 실제 제거한다.
-
-## 3. 기존 문서 마이그레이션
+candidate의 sample만으로 해소하지 않는다. 필요한 candidate 하나만 펼친다.
 
 ```bash
-python3 -B <skill-dir>/scripts/project_context_update.py migrate .
-python3 -B <skill-dir>/scripts/project_context_update.py migrate . --apply --mode update
+python3 -B <skill-dir>/scripts/project_context_update.py plan . \
+  --expand '<candidate-id>'
 ```
 
-기본 `migrate`는 read-only다. apply는 평면 page를 `<area>/overview.md`로 옮기고 상대 링크를 다시 계산하며, 알 수 없는 frontmatter와 본문을 보존한다. destination 충돌, 과도한 depth, symlink, 미래 schema는 거부한다. JSON의 `written_docs`는 migration 본문 write, `sync.changed_docs`는 generated index write 목록이다.
-
-migration은 현재 worktree의 legacy project-context 문서를 입력으로 삼아 구조만 바꾸고 기존 `reviewed_commit`을 보존한다. 미커밋 source는 그대로 둔다. 이후 snapshot과 plan을 다시 실행해 아직 검토하지 않은 committed source 변경을 처리한다.
-
-migration 전 plan에 `review-local-only-context-drift`가 있으면 먼저 `write-plan`을 실행하고, 각 기존 page·index를 `reviewed`와 reason으로 확인하거나 실제로 제거한 뒤 apply한다. migration은 이 plan의 명시적 검토를 새 경로로 옮기고 plan을 삭제한다. 기존 hash와 다른 로컬 문서를 migration 자체가 자동 승인하지 않는다. drift가 없으면 plan 없이 apply할 수 있다.
-
-migration 결과의 `coverage_pending` 또는 `domain_pending`이 true면 구조 이동은 성공했지만 완료 상태가 아니다. helper가 기록한 pending candidate를 새 plan에서 해소하고 finalize한 뒤 validator를 실행한다.
-
-## 4. 임시 계획과 조사
-
-문서 변경이 필요하면 실행한다.
+source는 pinned tree에서 읽는다.
 
 ```bash
-python3 -B <skill-dir>/scripts/project_context_update.py write-plan .
+git ls-tree -r --name-only "$PROJECT_CONTEXT_HEAD"
+git show "$PROJECT_CONTEXT_HEAD":<path>
+git grep -n -e <pattern> "$PROJECT_CONTEXT_HEAD" -- <paths>
+git log "$PROJECT_CONTEXT_HEAD" -- <paths>
 ```
 
-`_plan.md`에서 예정 문서, 소스 근거, 1-hop 후보, 남은 질문을 갱신한다. `매핑되지 않은 변경 처리` JSON의 `pending`을 다음 중 하나로 바꾼다.
+credential·secret 후보는 열지 않는다. current worktree 기반 검색 결과는 같은 pinned commit의 `git show`·`git grep`으로 확인한다.
 
-- `documented`: 현재 page에 source link와 설명 추가
-- `backlog`: 홈 `## 문서화 백로그`에 source link·사유 추가하고 JSON reason 작성
-- `ignored`: 문서 범위 밖인 이유를 JSON reason에 작성
+## 3. 문서 작성
 
-source link를 추가한 documented 항목은 finalize가 자동 확인한다. pending, 근거 없는 backlog, 이유 없는 ignore는 실패한다.
+홈과 필요한 route만 작성한다. route frontmatter, guide `## 근거`, search의 네 canonical H2, top-level source bullet을 [위키 모델](wiki-model.md)과 맞춘다.
 
-`저장소 커버리지 처리` JSON도 같은 세 상태를 쓴다. candidate member source link가 `## 근거`에 있으면 finalize가 plan의 `pending`을 `documented`로 확인할 수 있다. 모든 candidate ID와 fingerprint를 유지하고 근거 없는 backlog나 이유 없는 ignored를 남기지 않는다. 최초 생성과 membership 변경은 `_plan.md`가 필수다.
+multi-page의 area index 파일은 필요하면 최소 frontmatter와 index marker로 만들 수 있다. marker 내부 목록은 직접 쓰지 않는다. finalize가 생성·동기화한다.
 
-토큰 제한 때문에 병합된 `group-*` candidate는 필요한 항목만 펼친다.
+홈의 `source_commit`은 문서가 설명하는 pinned commit이다. route마다 별도 commit을 쓰지 않는다. source link는 해당 Git tree에 존재해야 한다.
+
+## 4. JSON plan 고정
+
+문서 작성이 끝난 뒤 plan을 다시 계산해 저장한다.
 
 ```bash
-python3 -B <skill-dir>/scripts/project_context_update.py coverage-members . \
-  --source-commit "$PROJECT_CONTEXT_SOURCE_COMMIT" \
-  --candidate-id '<group-id>' \
-  --json
+test "$(git rev-parse HEAD)" = "$PROJECT_CONTEXT_HEAD"
+python3 -B <skill-dir>/scripts/project_context_update.py plan . --write
 ```
 
-출력 member 전체를 확인하지 않고 sample 3개만으로 후보 전체를 검토했다고 판단하지 않는다.
+`docs/project-context/_plan.json`에서 `resolutions`만 편집한다. `plan_id`, `head`, metadata/context hash, candidate ID·fingerprint는 immutable baseline이다. plan 작성 뒤 문서나 `HEAD`가 바뀌면 finalize를 시도하지 말고 `plan --write`부터 다시 한다.
 
-Spring plan의 `Spring 도메인 완전성 처리` JSON도 모든 ID와 fingerprint를 유지한다. 전용 concept를 작성하면 `resolution`을 `concept`, `concept_path`를 해당 page로 바꾼다. 하나의 concept path를 여러 후보에 쓰지 않는다. backlog·ignored는 coverage와 같은 근거·사유 규칙을 따른다. 필요한 후보만 펼친다.
+resolution 필드·해소·승계 규칙은 [Coverage resolution](wiki-model.md#coverage-resolution)을 canonical source로 따른다. plan의 candidate `id`와 `fingerprint`는 그대로 유지한다.
 
-```bash
-python3 -B <skill-dir>/scripts/project_context_update.py domain-members . \
-  --source-commit "$PROJECT_CONTEXT_SOURCE_COMMIT" \
-  --candidate-id '<spring-domain-id>' \
-  --json
-```
+## 5. Agent marker와 worktree
 
-`로컬 컨텍스트 드리프트 처리`에는 metadata 밖이거나 이전 metadata hash가 없거나 달라진 ignored/untracked context page·area index마다 `reviewed`와 reason을 기록하거나 실제로 제거한다. update에서 새 concept를 추가하거나 local-only page·area index를 의도적으로 수정했다면 해당 경로를 reviewed로 표시한다. helper가 finalize 중 결정적으로 새로 생성한 index만 자동 승인하며, 기존 로컬 파일은 wiki에 자동 채택하지 않는다.
-
-source 조사에는 고정한 Git tree를 사용한다.
-
-```bash
-git ls-tree -r --name-only "$PROJECT_CONTEXT_SOURCE_COMMIT"
-git show "$PROJECT_CONTEXT_SOURCE_COMMIT":<path>
-git grep -n -e <pattern> "$PROJECT_CONTEXT_SOURCE_COMMIT" -- <paths>
-git log "$PROJECT_CONTEXT_SOURCE_COMMIT" -- <paths>
-git blame "$PROJECT_CONTEXT_SOURCE_COMMIT" -- <path>
-```
-
-직접 파일 read나 CodeGraph가 current worktree를 읽는 경우 dirty source가 섞일 수 있다. 해당 결과는 고정한 commit의 `git show`·`git grep`으로 확인하기 전까지 문서 근거로 쓰지 않는다.
-
-## 5. 문서 작성
-
-affected page와 필요한 1-hop 후보 source만 조사한다. rename은 old/new path를 함께 확인한다. 홈의 `source_commit`만 `PROJECT_CONTEXT_SOURCE_COMMIT`과 맞춘다. concept에는 page별 `source_commit`을 넣지 않는다. source link는 고정한 Git tree에 실제로 존재해야 한다. index marker는 건드리지 않는다.
-
-현재 worktree의 `docs/project-context*`는 dirty 여부와 무관하게 관리 대상으로 갱신한다. 정확한 기존 문장과 사용자 초안은 보존하고, committed source와 충돌하는 내용은 수정한다. generated 홈·area index와 metadata는 helper 결과로 교체한다. 미커밋 source 내용은 문서에 반영하지 않으며 원본도 변경하지 않는다.
-
-## 6. 에이전트 안내
+canonical worktree에서 marker를 갱신한다.
 
 ```bash
 python3 -B <skill-dir>/scripts/project_context_agents.py .
 ```
 
-기존 top-level `AGENTS.md`, `CLAUDE.md`만 갱신한다. 둘 다 없으면 Git ignore 여부와 무관하게 `AGENTS.md`를 만든다. marked 섹션만 관리하고 unmarked 지침과 nested 파일은 보존한다.
+기존 top-level `AGENTS.md`, `CLAUDE.md`의 marked section만 바꾼다. 둘 다 없으면 `AGENTS.md`를 만든다.
 
-사용자가 Git worktree 간 문서 공유를 명시한 경우에만 canonical worktree에서 다음을 실행한다.
+사용자가 worktree 공유를 명시했을 때만 canonical에서 실행한다. 다른 canonical을 지정하지 않았으면 현재 `PROJECT_CONTEXT_ROOT`를 사용한다.
 
 ```bash
 python3 -B <skill-dir>/scripts/project_context_agents.py \
   --share-worktrees \
-  --canonical <canonical-worktree>
+  --canonical "$PROJECT_CONTEXT_ROOT"
 ```
 
-canonical은 primary worktree일 필요가 없지만 같은 저장소에 등록되어 있고 `docs/project-context.md`를 가져야 한다. helper는 `git worktree list --porcelain -z` 결과만 대상으로 삼아 consumer agent marker에 상대 링크를 기록한다. consumer의 unmarked 지침은 보존한다. 자동 탐색된 stale·invalid 경로와 안전하지 않은 agent 파일은 상태와 사유를 출력하고 건너뛰며 정리하지 않는다. 명시한 canonical 오류는 전체 명령 실패다.
+canonical은 primary worktree일 필요가 없다. 같은 Git common directory에 등록되고 `docs/project-context.md`가 있는 worktree여야 한다. helper는 consumer marker에 상대 링크만 기록한다. consumer source는 consumer root에서 읽고 canonical source 경로를 직접 열지 않는다.
 
-공유 consumer의 문서는 canonical metadata `source_commit`이 consumer `HEAD`의 ancestor일 때만 읽기 기준선으로 사용한다. consumer에서는 `write-plan`, `sync-index`, `migrate --apply`, `record`, `finalize`를 실행하지 않는다. 갱신과 최종 validator는 canonical에서만 실행한다.
+consumer에서는 `plan --write`와 `finalize`를 실행하지 않는다. stale·invalid worktree는 경고만 보고 삭제·prune하지 않는다.
 
-## 7. 최종 확정
+## 6. 확정과 검증
 
 ```bash
-test "$(git rev-parse HEAD)" = "$PROJECT_CONTEXT_SOURCE_COMMIT"
-python3 -B <skill-dir>/scripts/project_context_update.py finalize . \
-  --mode <init|update> \
-  --if-changed \
-  --before-hash "$PROJECT_CONTEXT_BEFORE_HASH" \
-  --source-commit "$PROJECT_CONTEXT_SOURCE_COMMIT"
-python3 -B <skill-dir>/scripts/validate_project_context.py .
+test "$(git rev-parse HEAD)" = "$PROJECT_CONTEXT_HEAD"
+python3 -B <skill-dir>/scripts/project_context_update.py finalize .
+python3 -B <skill-dir>/scripts/project_context_update.py validate .
 ```
 
-finalize 순서:
+finalize는 plan baseline과 current inventory를 재계산하고 다음을 원자적으로 처리한다.
 
-1. managed path·symlink 경계 확인
-2. pinned `HEAD`와 기존 context Git lineage 확인
-3. local-only context drift resolution 확인
-4. 전체 context tree에서 index preflight 후 동기화
-5. committed plan의 unmapped·repository coverage·Spring domain resolution 확인
-6. page/source/page·index hash metadata candidate 생성
-7. 실제 문서 변경이면 compact `HISTORY.md` 항목 생성
-8. source link가 고정한 source commit tree에 존재하는지 포함해 candidate 전체 검증
-9. `_plan.md` 안전 삭제 후 metadata 원자 교체
-10. on-disk 최종 검증
+1. resolution과 route dependency 검증
+2. 홈 frontmatter와 area index 동기화
+3. schema v3 metadata 후보 검증
+4. `_plan.json` 삭제
+5. metadata 교체
+6. on-disk 최종 검증
 
-candidate 또는 최종 검증이 실패하면 기존 metadata 기준점을 보존한다. 이력 또는 metadata 교체 뒤 실패하면 `HISTORY.md`, metadata, plan을 복구한다.
+실패하면 generated index, 홈 metadata, plan, 기존 metadata를 실행 전 상태로 복구한다. 오류를 수정하고 문서가 바뀌었다면 `plan --write`를 다시 실행한다.
 
-true no-op은 `_plan.md`와 `HISTORY.md` 항목을 만들지 않는다. 그래도 agent 안내 확인과 finalize를 실행해 committed source 검토 기준점이 필요한 경우에만 전진시킨다. `반영하지 않은 워크트리 소스`는 그대로 남아 있어도 이 기준점에 포함되지 않는다.
+검토 결과가 no-op이어도 같은 plan → resolution → finalize 절차로 guide 본문 유효성을 재확인한다. 성공하면 홈 `source_commit`과 metadata `reviewed_commit`을 pinned HEAD로 전진시킨다. tracked history 파일은 생성하지 않는다.
+
+## Read-only lookup
+
+```bash
+python3 -B <skill-dir>/scripts/project_context_update.py lookup . \
+  --query '주문 취소는 어디서 처리해?'
+```
+
+특정 area로 제한할 때만 `--area <area-directory-name>` 또는 `--area <area-index-path>`를 추가한다. 예: `--area orders`, `--area docs/project-context/orders/index.md`. 정확한 source path가 pinned tree에서 확인되면 결과 `mode`가 `path`, 그 외에는 metadata routing 결과가 나온다.
+
+lookup은 read-only이며 invalid 상태도 JSON의 `matched: false`와 `reason`으로 보고하므로 exit code만으로 성공을 판정하지 않는다. 무결성 검사는 source를 모델 입력으로 읽는 단계가 아니라 helper 내부 검증이다.
+
+## 제거
+
+사용자가 제거를 명시한 경우 canonical worktree에서 먼저 preview한다.
+
+```bash
+python3 -B <skill-dir>/scripts/project_context_update.py remove .
+```
+
+`delete_paths`, `marker_paths`, `preserved_paths`, `requires_share_worktrees`, warning을 확인한다. 기본 실행은 파일을 바꾸지 않는다. 공유 consumer marker가 있으면 preview와 확정 모두 `--share-worktrees`를 붙인다.
+
+```bash
+python3 -B <skill-dir>/scripts/project_context_update.py remove . --share-worktrees
+python3 -B <skill-dir>/scripts/project_context_update.py remove . --write --share-worktrees
+```
+
+공유하지 않으면 다음으로 확정한다.
+
+```bash
+python3 -B <skill-dir>/scripts/project_context_update.py remove . --write
+```
+
+helper는 `docs/project-context.md`, `docs/project-context/` 아래 Markdown, metadata, current·legacy plan/history만 삭제한다. 전용 경로 안의 Markdown은 작성 주체와 관계없이 preview 삭제 대상이다. 예상 밖 비-Markdown 파일은 보존·보고하고 source, `.gitignore`, marker 밖 agent 지침은 건드리지 않는다. marker 밖 내용이 없는 `AGENTS.md`·`CLAUDE.md`는 파일도 삭제한다.
+
+helper는 모든 대상을 쓰기 전에 검사하고 marker 교체 직전과 각 삭제 직전에 파일 identity와 내용을 다시 확인한다. 감지한 변경은 덮어쓰지 않고 실패한다. 여러 파일에 대한 OS-level transaction은 아니므로 remove 실행 중 managed 문서나 top-level agent 파일을 다른 프로세스에서 편집하지 않는다. symlink·비정규 파일·잘못된 marker가 있으면 쓰기 전에 실패한다. 중간 실패 시 외부 변경을 덮어쓰지 않는 범위에서 이번 실행이 바꾼 파일을 복구한다.
+
+consumer에서는 실행하지 않는다. `--share-worktrees`는 같은 Git common directory에서 정확히 이 canonical을 가리키는 marker만 함께 제거한다. stale 등록 worktree는 경고만 하고 prune하지 않는다. 완료 후 preview를 다시 실행해 `delete_paths`와 `marker_paths`가 비었는지 확인한다.

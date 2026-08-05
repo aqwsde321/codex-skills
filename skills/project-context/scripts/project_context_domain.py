@@ -977,21 +977,6 @@ def public_domain_candidates(candidates: list[dict]) -> list[dict]:
     ]
 
 
-def summarize_domain_candidates(candidates: list[dict]) -> list[dict]:
-    return [
-        {
-            "id": candidate["id"],
-            "file_count": candidate["file_count"],
-            "sample_path": (
-                _display_path(candidate["sample_paths"][0])
-                if candidate["sample_paths"]
-                else ""
-            ),
-        }
-        for candidate in candidates
-    ]
-
-
 def domain_candidate_map(candidates: list[dict]) -> dict[str, set[str]]:
     return {
         candidate["id"]: set(candidate["member_paths"])

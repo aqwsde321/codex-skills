@@ -8,20 +8,31 @@ if __name__ == "__main__" and not sys.flags.dont_write_bytecode:
     os.execv(sys.executable, [sys.executable, "-B", *sys.argv])
 
 import argparse
-import json
-from pathlib import Path
+import re
+import stat
+from pathlib import Path, PurePosixPath
+from urllib.parse import quote
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from project_context_agents import (  # noqa: E402
+    prepare_worktree_agent_removals,
+    shared_agent_files,
+    shared_context_root,
+)
+from project_context_contract import SCHEMA_VERSION  # noqa: E402
+from project_context_coverage import (  # noqa: E402
+    committed_tree_paths,
+    is_context_relevant_path,
+)
 from project_context_index import (  # noqa: E402
-    CONCEPT_FIELD_LIMITS,
-    INDEX_END_MARKER,
-    INDEX_FIELD_LIMITS,
-    INDEX_START_MARKER,
-    format_wiki_document_counts,
+    AREA_INDEX_GENERATOR,
+    area_index_for_route,
+    build_route_index,
+    lookup_routes,
     new_area_index_markdown,
     parse_frontmatter,
     remove_context_index,
@@ -29,910 +40,974 @@ from project_context_index import (  # noqa: E402
     replace_context_index,
     replace_or_insert_home_context_index,
     set_frontmatter_field,
-    validate_entry_fields,
-    wiki_document_counts,
     wiki_inventory,
 )
-from project_context_agents import (  # noqa: E402
-    END_MARKER as AGENT_END_MARKER,
-    START_MARKER as AGENT_START_MARKER,
-    shared_agent_files,
-)
-from project_context_contract import (  # noqa: E402
-    COVERAGE_VERSION,
-    DOMAIN_INVENTORY_VERSION,
-    GENERATOR,
-    GENERATOR_VERSION,
-    SCHEMA_VERSION,
-)
-from project_context_coverage import (  # noqa: E402
-    coverage_candidate_map,
-    coverage_candidates_at_commit,
-    public_coverage_candidates,
-)
-from project_context_domain import (  # noqa: E402
-    spring_domain_candidates_at_commit,
-)
-from project_context_markdown import (  # noqa: E402
-    is_external_link_target as is_external_target,
-    iter_inline_links,
-    iter_relative_link_targets as iter_relative_links,
-    repo_relative_link_path,
-)
 from project_context_metadata import (  # noqa: E402
-    _resolve_domain_entries,
-    coverage_resolutions_for_plan,
-    domain_resolutions_for_plan,
-    metadata_coverage_is_in_history,
-    record_metadata as _record_metadata,
+    build_metadata_candidate,
+    utc_now,
+    write_metadata,
 )
 from project_context_plan import (  # noqa: E402
     build_plan,
-    coverage_candidate_details,
-    domain_candidate_details,
-    delete_temp_plan,
-    format_plan,
-    format_temp_plan,
-    has_project_context_plan_sentinel,
-    parse_coverage_resolutions,
-    parse_domain_resolutions,
-    parse_local_context_resolutions,
-    parse_unmapped_resolutions,
-    render_coverage_resolution_block,
-    render_domain_resolution_block,
-    resolve_coverage_candidates,
-    resolve_domain_candidates,
-    resolve_local_context_drift,
-    resolve_unmapped_changes,
-    write_temp_plan as _write_temp_plan,
+    delete_plan,
+    expand_candidate,
+    load_plan,
+    revalidate_plan,
+    write_plan,
 )
-
 from project_context_repository import (  # noqa: E402
     DEFAULT_DOC,
     DEFAULT_DOC_DIR,
     DEFAULT_METADATA,
     DEFAULT_TEMP_PLAN,
-    HIGH_SIGNAL_PATHS,
-    HIGH_SIGNAL_PREFIXES,
-    COVERAGE_END_MARKER,
-    COVERAGE_START_MARKER,
-    DOMAIN_END_MARKER,
-    DOMAIN_START_MARKER,
-    LEGACY_PLAN_SENTINELS,
-    LOCAL_CONTEXT_END_MARKER,
-    LOCAL_CONTEXT_START_MARKER,
-    PLAN_SENTINEL,
-    SNAPSHOT_EXCLUDED_PATHS,
-    UNMAPPED_END_MARKER,
-    UNMAPPED_START_MARKER,
-    build_git_summary,
-    collect_doc_sources,
-    collect_git_changes,
-    committed_source_change_paths,
-    context_lineage_conflict,
-    dirty_generated_context_change_paths,
+    LEGACY_HISTORY,
+    LEGACY_TEMP_PLAN,
     discover_docs,
     docs_content_hash,
-    docs_unchanged_for_recording,
-    git_commit_is_ancestor,
-    git_head,
-    git_output,
-    git_show,
-    git_untracked_paths,
-    ignored_worktree_source_paths,
-    is_agent_reference_only_committed_change,
-    is_agent_reference_only_history,
-    is_agent_reference_only_worktree_change,
-    is_expected_snapshot_race_error,
     is_generated_doc_path,
-    is_generated_metadata_path,
-    is_high_signal,
-    is_structured_update_metadata,
-    load_last_update_metadata,
-    load_previous_context,
-    local_context_drift_paths,
-    map_affected_docs,
-    markdown_scalar,
-    parse_name_status_z,
-    parse_status_z,
-    path_affects_source,
-    read_json,
-    read_source_commit_from_doc,
-    read_text,
-    require_pinned_head,
-    run_git,
-    run_git_block_from_changes,
-    safe_json_dumps,
-    snapshot_file_bytes,
-    soft_diff_budget_warnings,
-    strip_agent_reference,
-    summarize_update_metadata,
-)
-from project_context_wiki import (  # noqa: E402
-    _apply_context_writes,
-    _prepare_context_index_sync,
-    _prepare_wiki_migration,
-    _remove_created_context_directories,
-    _resolve_migration_commit_oid,
-    _restore_context_writes,
-    _snapshot_migration_state,
-    build_wiki_migration,
-    context_index_needs_sync,
-    sync_context_index as _sync_context_index,
-)
-
-
-from project_context_graph import (  # noqa: E402
-    collect_semantic_relationships,
     page_content_hashes,
-)
-from project_context_history import (  # noqa: E402
-    DEFAULT_HISTORY,
-    history_markdown_hash,
-    render_history_update,
+    read_json,
+    route_scope_status,
+    safe_json_dumps,
 )
 from project_context_safety import (  # noqa: E402
     atomic_write_bytes,
     atomic_write_text,
-    canonical_commit_oid,
     context_tree_symlinks,
-    git_ignored_paths,
-    is_utc_millisecond_timestamp,
-    normalize_utc_millisecond_timestamp,
-    require_expected_path,
     require_git_repository,
     require_regular_file_or_missing,
-    resolve_commit_oid,
     run_git_bytes,
     symlink_parent,
 )
-from project_context_structure import (  # noqa: E402
-    assess_primary_structure as document_structure_issues,
-)
 
 
-def write_temp_plan(root: Path, plan_rel: str, plan: dict) -> Path:
-    return _write_temp_plan(root, plan_rel, plan, writer=atomic_write_text)
+def _snapshot(paths: list[Path]) -> dict[Path, bytes | None]:
+    snapshots: dict[Path, bytes | None] = {}
+    for path in paths:
+        if path.is_symlink():
+            raise ValueError(f"managed path must not be a symlink: {path}")
+        if path.exists() and not path.is_file():
+            raise ValueError(f"managed path must be a regular file: {path}")
+        snapshots[path] = path.read_bytes() if path.is_file() else None
+    return snapshots
 
 
-def apply_wiki_migration(root: Path, doc_rel: str, run_mode: str) -> dict:
-    plan_path = root / DEFAULT_TEMP_PLAN
-    if plan_path.is_symlink():
-        raise ValueError(
-            f"temporary plan path must not be a symlink: {DEFAULT_TEMP_PLAN}"
-        )
-    plan_bytes = snapshot_file_bytes(plan_path)
-    if plan_path.exists() and plan_bytes is None:
-        raise ValueError(
-            f"temporary plan path must be a regular file: {DEFAULT_TEMP_PLAN}"
-        )
-    plan_markdown = (
-        plan_bytes.decode("utf-8") if plan_bytes is not None else None
+def _regular_file_identity(path: Path) -> tuple[int, int, int, int, int]:
+    value = path.lstat()
+    if not stat.S_ISREG(value.st_mode):
+        raise ValueError(f"managed path must be a regular file: {path}")
+    return (
+        value.st_dev,
+        value.st_ino,
+        value.st_mode,
+        value.st_size,
+        value.st_mtime_ns,
     )
-    if plan_markdown is not None and not has_project_context_plan_sentinel(
-        plan_markdown
-    ):
-        raise ValueError("refusing to use a non-project-context plan")
-    preflight_plan = build_plan(root, doc_rel, DEFAULT_METADATA)
-    preflight_local_resolutions = resolve_local_context_drift(
-        preflight_plan, plan_markdown
-    )
-    plan, documents = _prepare_wiki_migration(root, doc_rel)
-    previous_metadata = read_json(root / DEFAULT_METADATA) or {}
-    migration_source_commit = parse_frontmatter(documents[doc_rel])["source_commit"]
-    metadata_reviewed_commit = previous_metadata.get("reviewed_commit")
-    previous_reviewed_commit = _resolve_migration_commit_oid(
-        root, metadata_reviewed_commit
-    )
-    migration_reviewed_commit = (
-        previous_reviewed_commit
-        if previous_reviewed_commit
-        and migration_source_commit
-        and git_commit_is_ancestor(
-            root, migration_source_commit, previous_reviewed_commit
-        )
-        and git_commit_is_ancestor(root, previous_reviewed_commit, "HEAD")
-        else migration_source_commit
-    )
-    migration_paths = sorted(
-        set(documents)
-        | set(plan["moves"])
-        | {DEFAULT_METADATA}
-        | ({DEFAULT_TEMP_PLAN} if plan_bytes is not None else set())
-    )
-    originals, created_parent_dirs = _snapshot_migration_state(
-        root, migration_paths
-    )
-    written_docs: list[str] = []
+
+
+def _require_unchanged_file(
+    path: Path,
+    identity: tuple[int, int, int, int, int],
+    content: bytes,
+    label: str,
+) -> None:
     try:
-        for target, markdown in documents.items():
-            target_path = root / target
-            if (
-                target_path.is_file()
-                and not target_path.is_symlink()
-                and read_text(target_path) == markdown
-            ):
+        current_identity = _regular_file_identity(path)
+        current_content = path.read_bytes()
+    except OSError as error:
+        raise ValueError(f"{label} changed during removal: {path}") from error
+    if current_identity != identity or current_content != content:
+        raise ValueError(f"{label} changed during removal: {path}")
+
+
+def _restore(
+    snapshots: dict[Path, bytes | None], owned: dict[Path, bytes | None]
+) -> None:
+    for path, content in snapshots.items():
+        if path not in owned:
+            continue
+        expected = owned[path]
+        if expected is None:
+            if path.exists() or path.is_symlink():
                 continue
-            atomic_write_text(target_path, markdown)
-            written_docs.append(target)
-        for source, target in plan["moves"].items():
-            if source != target:
-                (root / source).unlink()
-
-        sync_result = sync_context_index(root, doc_rel)
-        docs = discover_docs(root, doc_rel)
-        migration_inventory = wiki_inventory(docs, doc_rel)
-        migration_pages = list(migration_inventory["pages"])
-        migration_indexes = list(migration_inventory["indexes"])
-        migration_doc_hashes = page_content_hashes(root, migration_pages)
-        migration_index_hashes = page_content_hashes(root, migration_indexes)
-        migration_coverage = coverage_resolutions_for_plan(
-            root,
-            coverage_candidates_at_commit(root, migration_reviewed_commit),
-            migration_pages,
-            (
-                previous_metadata
-                if metadata_coverage_is_in_history(
-                    root, previous_metadata, migration_reviewed_commit
-                )
-                else None
-            ),
-        )
-        migration_domains = domain_resolutions_for_plan(
-            root,
-            spring_domain_candidates_at_commit(root, migration_reviewed_commit),
-            list(migration_inventory["concepts"]),
-            (
-                previous_metadata
-                if metadata_coverage_is_in_history(
-                    root, previous_metadata, migration_reviewed_commit
-                )
-                else None
-            ),
-        )
-        reviewed_reasons = {
-            plan["moves"].get(entry["path"], entry["path"]): entry["reason"]
-            for entry in preflight_local_resolutions
-            if entry["resolution"] == "reviewed"
-        }
-        migration_local_resolutions = [
-            {
-                "path": path,
-                "resolution": "reviewed",
-                "reason": reviewed_reasons.get(
-                    path,
-                    "schema v2 migration deterministically moved or generated this managed context path",
-                ),
-            }
-            for path in local_context_drift_paths(
-                root,
-                docs,
-                migration_pages,
-                migration_indexes,
-                migration_doc_hashes,
-                migration_index_hashes,
-                previous_metadata,
-                doc_rel,
-            )
-        ]
-        current_hash = docs_content_hash(root, docs)
-        metadata = record_metadata(
-            root,
-            doc_rel,
-            DEFAULT_METADATA,
-            run_mode,
-            True,
-            current_hash,
-            coverage_resolutions=migration_coverage,
-            domain_resolutions=migration_domains,
-            local_context_resolutions=migration_local_resolutions,
-            reviewed_commit_override=migration_reviewed_commit,
-            allow_pending_coverage=True,
-            allow_pending_domains=True,
-        )
-        plan_deleted = False
-        if plan_bytes is not None:
-            _, plan_deleted = delete_temp_plan(root, DEFAULT_TEMP_PLAN)
-    except BaseException:
-        _restore_context_writes(root, originals, "migration path")
-        _remove_created_context_directories(root, created_parent_dirs)
-        raise
-    return {
-        **plan,
-        "applied": True,
-        "written_docs": sorted(written_docs),
-        "sync": sync_result,
-        "plan_deleted": plan_deleted if plan_bytes is not None else False,
-        "metadata": metadata,
-        "coverage_pending": any(
-            entry["resolution"] == "pending"
-            for entry in metadata.get("coverage_resolutions", [])
-        ),
-        "domain_pending": any(
-            entry["resolution"] == "pending"
-            for entry in metadata.get("domain_resolutions", [])
-        ),
-    }
+        elif path.is_symlink() or not path.is_file() or path.read_bytes() != expected:
+            continue
+        if content is None:
+            if path.is_file() and not path.is_symlink():
+                path.unlink()
+            continue
+        atomic_write_bytes(path, content)
 
 
-def sync_context_index(root: Path, doc_rel: str) -> dict:
-    return _sync_context_index(root, doc_rel, writer=atomic_write_text)
-
-
-def record_metadata(
+def _set_home_metadata(
     root: Path,
-    doc_rel: str,
-    metadata_rel: str,
-    run_mode: str,
-    if_changed: bool,
-    before_hash: str | None,
     *,
-    write: bool = True,
-    unmapped_resolutions: list[dict[str, str]] | None = None,
-    coverage_resolutions: list[dict[str, str]] | None = None,
-    domain_resolutions: list[dict[str, str]] | None = None,
-    local_context_resolutions: list[dict[str, str]] | None = None,
-    reviewed_commit_override: str | None = None,
-    allow_pending_coverage: bool = False,
-    allow_pending_domains: bool = False,
-) -> dict:
-    return _record_metadata(
-        root,
-        doc_rel,
-        metadata_rel,
-        run_mode,
-        if_changed,
-        before_hash,
-        write=write,
-        unmapped_resolutions=unmapped_resolutions,
-        coverage_resolutions=coverage_resolutions,
-        domain_resolutions=domain_resolutions,
-        local_context_resolutions=local_context_resolutions,
-        reviewed_commit_override=reviewed_commit_override,
-        allow_pending_coverage=allow_pending_coverage,
-        allow_pending_domains=allow_pending_domains,
-        writer=atomic_write_text,
+    head: str,
+    multi_page: bool,
+) -> str:
+    path = root / DEFAULT_DOC
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"primary context document must be a regular file: {DEFAULT_DOC}")
+    markdown = path.read_bytes().decode("utf-8")
+    fields = parse_frontmatter(markdown)
+    if not fields:
+        raise ValueError("home must have YAML frontmatter")
+    updated = set_frontmatter_field(markdown, "generated_by", "project-context")
+    updated = set_frontmatter_field(
+        updated, "mode", "multi-page" if multi_page else "single-page"
+    )
+    if fields.get("source_commit") != head:
+        updated = set_frontmatter_field(updated, "source_commit", head)
+        updated = set_frontmatter_field(updated, "updated_at", utc_now())
+    if updated != markdown:
+        atomic_write_text(path, updated)
+    return updated
+
+
+def _context_state(root: Path) -> tuple[list[str], str]:
+    docs = discover_docs(root, DEFAULT_DOC)
+    return docs, docs_content_hash(root, docs)
+
+
+def _require_context_state(
+    root: Path, expected_docs: list[str], expected_hash: str
+) -> None:
+    docs, content_hash = _context_state(root)
+    if docs != expected_docs or content_hash != expected_hash:
+        raise ValueError("project context changed during finalize; rerun plan --write")
+
+
+def _require_head(root: Path, expected: str) -> None:
+    actual = run_git_bytes(root, ["rev-parse", "HEAD"]).decode().strip()
+    if actual != expected:
+        raise ValueError("HEAD changed during finalize; rerun plan --write")
+
+
+def _sync_indexes(
+    root: Path, owned: dict[Path, bytes | None]
+) -> tuple[dict, list[str], str]:
+    docs = discover_docs(root, DEFAULT_DOC)
+    inventory = wiki_inventory(docs, DEFAULT_DOC, require_indexes=False)
+    if inventory["errors"]:
+        raise ValueError("\n".join(inventory["errors"]))
+    routes = list(inventory["routes"])
+    current_indexes = set(inventory["indexes"])
+    expected_indexes = {
+        index
+        for route in routes
+        if (index := area_index_for_route(route)) is not None
+    }
+    changed_paths: list[str] = []
+    for index in sorted(expected_indexes - current_indexes):
+        area = Path(index).parent.name
+        rendered = new_area_index_markdown(area)
+        atomic_write_text(root / index, rendered)
+        owned[root / index] = rendered.encode("utf-8")
+        changed_paths.append(index)
+    for index in sorted(current_indexes - expected_indexes):
+        path = root / index
+        fields = parse_frontmatter(path.read_bytes().decode("utf-8"))
+        if fields.get("generated_by") != AREA_INDEX_GENERATOR:
+            raise ValueError(f"refusing to remove an unmarked area index: {index}")
+        path.unlink()
+        owned[path] = None
+        changed_paths.append(index)
+
+    docs = discover_docs(root, DEFAULT_DOC)
+    inventory = wiki_inventory(docs, DEFAULT_DOC)
+    if inventory["errors"]:
+        raise ValueError("\n".join(inventory["errors"]))
+    routes = list(inventory["routes"])
+    if not routes:
+        home = root / DEFAULT_DOC
+        markdown = home.read_bytes().decode("utf-8")
+        updated, changed = remove_context_index(markdown)
+        if changed:
+            atomic_write_text(home, updated)
+            owned[home] = updated.encode("utf-8")
+            changed_paths.append(DEFAULT_DOC)
+        state = _context_state(root)
+        return {"changed_paths": sorted(set(changed_paths)), "indexes": []}, *state
+
+    rendered, errors = render_context_indexes(root, DEFAULT_DOC, docs)
+    if errors or rendered is None:
+        raise ValueError("\n".join(errors))
+    for rel, rendered_index in rendered.items():
+        path = root / rel
+        markdown = path.read_bytes().decode("utf-8")
+        if rel == DEFAULT_DOC:
+            updated, changed = replace_or_insert_home_context_index(
+                markdown, rendered_index
+            )
+        else:
+            updated, changed = replace_context_index(markdown, rendered_index)
+        if changed:
+            atomic_write_text(path, updated)
+            owned[path] = updated.encode("utf-8")
+            changed_paths.append(rel)
+    state = _context_state(root)
+    return (
+        {
+            "changed_paths": sorted(set(changed_paths)),
+            "indexes": sorted(inventory["indexes"]),
+        },
+        *state,
     )
 
 
-def finalize_context(
-    root: Path,
-    doc_rel: str,
-    metadata_rel: str,
-    run_mode: str,
-    if_changed: bool,
-    before_hash: str | None,
-    *,
-    source_commit: str,
-) -> dict:
+def finalize_context(root: Path) -> dict:
     from validate_project_context import validate
 
     require_git_repository(root)
-    require_expected_path("primary context document", doc_rel, DEFAULT_DOC)
-    require_expected_path("metadata path", metadata_rel, DEFAULT_METADATA)
-    require_regular_file_or_missing(root, metadata_rel, "metadata path")
-    require_regular_file_or_missing(root, DEFAULT_HISTORY, "history path")
-    pinned_source_commit = require_pinned_head(root, source_commit)
-    plan_path = root / DEFAULT_TEMP_PLAN
-    plan_bytes = snapshot_file_bytes(plan_path)
-    if (plan_path.exists() or plan_path.is_symlink()) and plan_bytes is None:
+    if shared_agent_files(root):
         raise ValueError(
-            f"temporary plan must be a regular file: {DEFAULT_TEMP_PLAN}"
+            "project context writes are disabled in a shared worktree; use the canonical worktree"
         )
-    plan_markdown = (
-        plan_bytes.decode("utf-8") if plan_bytes is not None else None
-    )
-    preflight_plan = build_plan(root, doc_rel, metadata_rel)
-    if preflight_plan.get("context_lineage_conflict"):
-        raise ValueError(
-            preflight_plan["context_lineage_conflict"]["message"]
-        )
-    local_context_resolutions = resolve_local_context_drift(
-        preflight_plan, plan_markdown
-    )
-
-    current_docs = [
-        doc
-        for doc in discover_docs(root, doc_rel)
-        if doc != DEFAULT_TEMP_PLAN
-    ]
-    sync_result, pending_index_writes = _prepare_context_index_sync(
-        root, doc_rel, current_docs
-    )
-    record_local_context_resolutions = list(local_context_resolutions)
-    reviewed_local_paths = {
-        entry["path"] for entry in record_local_context_resolutions
+    plan = load_plan(root)
+    if plan is None:
+        raise ValueError(f"missing plan: {DEFAULT_TEMP_PLAN}; run plan --write")
+    current, resolutions, dependencies = revalidate_plan(root, plan)
+    baseline_docs, baseline_hash = _context_state(root)
+    if baseline_hash != current["context_hash"]:
+        raise ValueError("project context changed during finalize; rerun plan --write")
+    route_paths = [route["route_path"] for route in current["routes"]]
+    expected_indexes = {
+        index
+        for route_path in route_paths
+        if route_path != DEFAULT_DOC
+        if (index := area_index_for_route(route_path)) is not None
     }
-    for path in sorted(pending_index_writes):
-        if path not in reviewed_local_paths:
-            record_local_context_resolutions.append(
-                {
-                    "path": path,
-                    "resolution": "reviewed",
-                    "reason": "finalize generated the deterministic context index",
-                }
-            )
-    docs_unchanged = docs_unchanged_for_recording(
-        root,
-        read_json(root / metadata_rel) or {},
-        if_changed,
-        before_hash,
-        docs_content_hash(root, current_docs),
+    current_docs = discover_docs(root, DEFAULT_DOC)
+    current_inventory = wiki_inventory(
+        current_docs, DEFAULT_DOC, require_indexes=False
     )
-    if not docs_unchanged:
-        document_source_commit = read_source_commit_from_doc(root, doc_rel)
-        if canonical_commit_oid(root, document_source_commit or "") != pinned_source_commit:
-            raise ValueError(
-                "changed project context must use the pinned source commit"
-            )
-    metadata_path = root / metadata_rel
-    history_path = root / DEFAULT_HISTORY
-    original_metadata = snapshot_file_bytes(metadata_path)
-    original_history = snapshot_file_bytes(history_path)
-    plan_deleted = False
-    metadata_written = False
-    history_written = False
-    original_indexes: dict[str, bytes | None] = {}
+    managed_paths = {
+        root / DEFAULT_DOC,
+        root / DEFAULT_METADATA,
+        root / DEFAULT_TEMP_PLAN,
+        *(root / path for path in current_inventory["indexes"]),
+        *(root / path for path in expected_indexes),
+    }
+    snapshots = _snapshot(sorted(managed_paths, key=str))
+    owned: dict[Path, bytes | None] = {}
     try:
-        require_pinned_head(root, pinned_source_commit)
-        original_indexes = _apply_context_writes(
-            root, pending_index_writes, writer=atomic_write_text
-        )
-        current_plan = build_plan(root, doc_rel, metadata_rel)
-        require_pinned_head(root, pinned_source_commit)
-        resolutions = resolve_unmapped_changes(root, current_plan, plan_markdown)
-        coverage_resolutions = resolve_coverage_candidates(
-            root, current_plan, plan_markdown
-        )
-        domain_resolutions = resolve_domain_candidates(
-            root, current_plan, plan_markdown
-        )
-        preview = record_metadata(
+        _require_head(root, current["head"])
+        _require_context_state(root, baseline_docs, baseline_hash)
+        expected_home = _set_home_metadata(
             root,
-            doc_rel,
-            metadata_rel,
-            run_mode,
-            if_changed,
-            before_hash,
-            write=False,
-            unmapped_resolutions=resolutions,
-            coverage_resolutions=coverage_resolutions,
-            domain_resolutions=domain_resolutions,
-            local_context_resolutions=record_local_context_resolutions,
-            reviewed_commit_override=pinned_source_commit,
+            head=current["head"],
+            multi_page=bool(route_paths and route_paths != [DEFAULT_DOC]),
         )
-        candidate = preview["candidate"]
-        if not preview["skipped"] and not preview.get("review_only", False):
-            previous_metadata = read_json(metadata_path) or {}
-            changed_docs = sorted(
-                set(current_plan.get("changed_context_pages", []))
-                | set(current_plan.get("changed_context_indexes", []))
-                | (
-                    set(previous_metadata.get("pages", []))
-                    - set(candidate.get("pages", []))
-                )
-                | (
-                    set(previous_metadata.get("indexes", []))
-                    - set(candidate.get("indexes", []))
-                )
-            )
-            if not changed_docs:
-                changed_docs = sorted(
-                    set(candidate.get("pages", []))
-                    | set(candidate.get("indexes", []))
-                )
-            history_markdown = render_history_update(
-                original_history.decode("utf-8") if original_history is not None else None,
-                updated_at=candidate["updated_at"],
-                run_mode=run_mode,
-                previous_reviewed_commit=(
-                    previous_metadata.get("reviewed_commit")
-                    or previous_metadata.get("source_commit")
-                ),
-                reviewed_commit=candidate["reviewed_commit"],
-                changed_docs=changed_docs,
-                source_change_paths=current_plan.get("source_change_paths", []),
-            )
-            candidate["history_hash"] = history_markdown_hash(history_markdown)
-            atomic_write_text(history_path, history_markdown)
-            history_written = True
+        home_path = root / DEFAULT_DOC
+        expected_home_bytes = expected_home.encode("utf-8")
+        if snapshots[home_path] != expected_home_bytes:
+            owned[home_path] = expected_home_bytes
+        if home_path.read_bytes().decode("utf-8") != expected_home:
+            raise ValueError("project context changed during finalize; rerun plan --write")
+        sync, expected_docs, expected_hash = _sync_indexes(root, owned)
+        _require_context_state(root, expected_docs, expected_hash)
+        pages = list(
+            wiki_inventory(discover_docs(root, DEFAULT_DOC), DEFAULT_DOC)["pages"]
+        )
+        routes, route_errors = build_route_index(root, DEFAULT_DOC, pages)
+        if route_errors:
+            raise ValueError("\n".join(route_errors))
+        if [route["route_id"] for route in routes] != [
+            route["route_id"] for route in current["routes"]
+        ]:
+            raise ValueError("route inventory changed during deterministic index sync")
+        candidate = build_metadata_candidate(
+            root,
+            reviewed_commit=current["head"],
+            run_mode=current["mode"],
+            resolutions=resolutions,
+            dependencies=dependencies,
+        )
         code, messages, warnings = validate(
             root,
-            doc_rel,
             metadata_override=candidate,
             allow_temp_plan=True,
         )
-        if code != 0:
-            raise ValueError(
-                "candidate metadata validation failed:\n" + "\n".join(messages)
-            )
-        require_pinned_head(root, pinned_source_commit)
-        if plan_markdown is not None:
-            delete_temp_plan(root, DEFAULT_TEMP_PLAN)
-            plan_deleted = True
-        if not preview["skipped"]:
-            atomic_write_text(metadata_path, f"{safe_json_dumps(candidate)}\n")
-            metadata_written = True
-        final_code, final_messages, final_warnings = validate(root, doc_rel)
-        if final_code != 0:
+        if code:
+            raise ValueError("candidate validation failed:\n" + "\n".join(messages))
+        _require_head(root, current["head"])
+        _require_context_state(root, expected_docs, expected_hash)
+        plan_deleted = delete_plan(root)
+        if plan_deleted:
+            owned[root / DEFAULT_TEMP_PLAN] = None
+        metadata_written = write_metadata(root, candidate)
+        if metadata_written:
+            owned[root / DEFAULT_METADATA] = (
+                safe_json_dumps(candidate) + "\n"
+            ).encode("utf-8")
+        final_code, final_messages, final_warnings = validate(root)
+        if final_code:
             raise ValueError(
                 "final project-context validation failed:\n"
                 + "\n".join(final_messages)
             )
-        require_pinned_head(root, pinned_source_commit)
+        _require_head(root, current["head"])
+        _require_context_state(root, expected_docs, expected_hash)
     except BaseException:
-        if history_written:
-            if original_history is None:
-                history_path.unlink(missing_ok=True)
-            else:
-                atomic_write_bytes(history_path, original_history)
-        if metadata_written:
-            if original_metadata is None:
-                metadata_path.unlink(missing_ok=True)
-            else:
-                atomic_write_bytes(metadata_path, original_metadata)
-        if plan_deleted and plan_bytes is not None:
-            atomic_write_bytes(plan_path, plan_bytes)
-        if original_indexes:
-            _restore_context_writes(root, original_indexes)
+        _restore(snapshots, owned)
         raise
-
+    inventory = wiki_inventory(discover_docs(root, DEFAULT_DOC), DEFAULT_DOC)
+    route_count = sum(page != DEFAULT_DOC for page in inventory["pages"])
+    index_count = len(inventory["indexes"])
     return {
-        "finalized": True,
         "metadata_written": metadata_written,
-        "history_written": history_written,
-        "review_only": bool(preview.get("review_only")),
-        "sync": sync_result,
-        "unmapped_resolutions": resolutions,
-        "coverage_resolutions": coverage_resolutions,
-        "domain_resolutions": domain_resolutions,
-        "local_context_resolutions": record_local_context_resolutions,
-        "document_counts": preview["document_counts"],
-        "messages": final_messages,
+        "plan_deleted": plan_deleted,
+        "index_sync": sync,
+        "document_counts": {
+            "home": int(DEFAULT_DOC in inventory["pages"]),
+            "routes": route_count,
+            "indexes": index_count,
+            "documents": 1 + route_count + index_count,
+        },
         "warnings": final_warnings,
     }
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Plan or record Codex-native project context updates.")
-    parser.add_argument(
-        "command",
-        choices=[
-            "plan",
-            "write-plan",
-            "delete-plan",
-            "migrate",
-            "sync-index",
-            "snapshot",
-            "coverage-members",
-            "domain-members",
-            "record",
-            "finalize",
-        ],
-        help=(
-            "plan prints update impact; write-plan creates a temporary docs plan; "
-            "delete-plan removes the temporary plan safely; migrate plans or applies "
-            "schema v2 hierarchy migration; sync-index refreshes deterministic wiki "
-            "indexes; snapshot prints the current docs content hash; coverage-members "
-            "and domain-members expand one bounded candidate; record writes metadata "
-            "directly; finalize validates and records atomically."
-        ),
+def _managed_removal_paths(root: Path) -> tuple[list[Path], list[Path], list[str]]:
+    require_regular_file_or_missing(
+        root, DEFAULT_DOC, "primary context document"
     )
-    parser.add_argument("repo_root", nargs="?", default=".", help="Repository root.")
-    parser.add_argument("--mode", choices=["init", "update"], default="update", help="Project context run mode stored in metadata.")
-    parser.add_argument("--if-changed", action="store_true", help="Preserve the documentation source commit when docs are unchanged while recording newly reviewed commits.")
-    parser.add_argument("--before-hash", help="Docs content hash captured before the run. With --if-changed, metadata is skipped when it still matches.")
-    parser.add_argument("--source-commit", help="Canonical full HEAD pinned before snapshot and plan. Required by finalize.")
-    parser.add_argument(
-        "--candidate-id",
-        help="Coverage or Spring domain candidate ID. Required by *-members commands.",
-    )
-    parser.add_argument("--apply", action="store_true", help="Apply the migration. Without this flag, migrate is read-only.")
-    parser.add_argument("--json", action="store_true", help="Print JSON output.")
-    args = parser.parse_args()
+    parent_symlink = symlink_parent(root, DEFAULT_DOC_DIR)
+    if parent_symlink:
+        raise ValueError(
+            f"managed path parent must not be a symlink: {parent_symlink}"
+        )
+    directory = root / DEFAULT_DOC_DIR
+    if directory.is_symlink():
+        raise ValueError(f"managed path must not be a symlink: {DEFAULT_DOC_DIR}")
+    if directory.exists() and not directory.is_dir():
+        raise ValueError(f"managed path must be a directory: {DEFAULT_DOC_DIR}")
+    known_auxiliary = {
+        DEFAULT_METADATA,
+        DEFAULT_TEMP_PLAN,
+        LEGACY_TEMP_PLAN,
+        LEGACY_HISTORY,
+    }
+    for rel in known_auxiliary:
+        require_regular_file_or_missing(root, rel, rel)
+    symlinks = context_tree_symlinks(root, DEFAULT_DOC_DIR)
+    if symlinks:
+        raise ValueError(
+            "context document tree must not contain symlinks: "
+            + ", ".join(symlinks)
+        )
 
+    removable = []
+    home = root / DEFAULT_DOC
+    if home.is_file():
+        removable.append(home)
+    preserved = []
+    directories = []
+    if directory.is_dir():
+        for path in sorted(directory.rglob("*")):
+            rel = path.relative_to(root).as_posix()
+            if path.is_dir():
+                if path.suffix.casefold() == ".md" or rel in known_auxiliary:
+                    raise ValueError(f"managed path must be a regular file: {rel}")
+                directories.append(path)
+            elif not path.is_file():
+                raise ValueError(f"managed path must be a regular file: {rel}")
+            elif path.suffix.casefold() == ".md" or rel in known_auxiliary:
+                removable.append(path)
+            else:
+                preserved.append(rel)
+        directories.append(directory)
+    directories = sorted(
+        set(directories), key=lambda path: len(path.parts), reverse=True
+    )
+    return removable, directories, preserved
+
+
+def remove_context(
+    root: Path,
+    *,
+    write: bool = False,
+    share_worktrees: bool = False,
+) -> dict:
+    root = root.resolve()
+    require_git_repository(root)
+    if shared_agent_files(root):
+        raise ValueError(
+            "project context removal must run from the canonical worktree"
+        )
+    removable, directories, preserved = _managed_removal_paths(root)
+    all_agent_actions, worktree_reports = prepare_worktree_agent_removals(root)
+    consumer_actions = [
+        action for action in all_agent_actions if action["worktree"] != root
+    ]
+    requires_share = bool(consumer_actions)
+    if write and requires_share and not share_worktrees:
+        raise ValueError(
+            "shared worktree markers exist; rerun remove --write --share-worktrees"
+        )
+    agent_actions = (
+        all_agent_actions
+        if share_worktrees
+        else [action for action in all_agent_actions if action["worktree"] == root]
+    )
+    warnings = [
+        f"{report['worktree']}: {report['reason']}"
+        for report in worktree_reports
+        if report.get("reason")
+    ]
+    result = {
+        "written": write,
+        "removed_paths": [],
+        "marker_paths": [
+            f"{action['worktree']}:{action['path'].name}"
+            for action in agent_actions
+        ],
+        "preserved_paths": preserved,
+        "requires_share_worktrees": requires_share,
+        "worktrees": worktree_reports,
+        "warnings": warnings,
+    }
+    if not write:
+        result["delete_paths"] = [
+            path.relative_to(root).as_posix() for path in removable
+        ]
+        return result
+
+    managed_paths = [*removable, *(action["path"] for action in agent_actions)]
+    snapshots = _snapshot(sorted(set(managed_paths), key=str))
+    identities = {
+        path: _regular_file_identity(path) for path in set(managed_paths)
+    }
+    owned: dict[Path, bytes | None] = {}
+    try:
+        for action in agent_actions:
+            _require_unchanged_file(
+                action["path"],
+                identities[action["path"]],
+                action["before"],
+                "agent file",
+            )
+        for path in removable:
+            _require_unchanged_file(
+                path, identities[path], snapshots[path], "managed file"
+            )
+        for action in agent_actions:
+            if action["after"] is None:
+                _require_unchanged_file(
+                    action["path"],
+                    identities[action["path"]],
+                    action["before"],
+                    "agent file",
+                )
+                action["path"].unlink()
+            else:
+                atomic_write_bytes(
+                    action["path"],
+                    action["after"],
+                    before_replace=lambda action=action: _require_unchanged_file(
+                        action["path"],
+                        identities[action["path"]],
+                        action["before"],
+                        "agent file",
+                    ),
+                )
+            owned[action["path"]] = action["after"]
+        remaining_actions, current_reports = prepare_worktree_agent_removals(root)
+        initial_topology = {
+            report["worktree"]: report["topology_state"]
+            for report in worktree_reports
+        }
+        current_topology = {
+            report["worktree"]: report["topology_state"]
+            for report in current_reports
+        }
+        if remaining_actions or current_topology != initial_topology:
+            raise ValueError("worktree marker topology changed during removal")
+        for path in removable:
+            _require_unchanged_file(
+                path, identities[path], snapshots[path], "managed file"
+            )
+            path.unlink()
+            owned[path] = None
+        for directory in directories:
+            if directory.is_dir() and not any(directory.iterdir()):
+                directory.rmdir()
+    except BaseException:
+        _restore(snapshots, owned)
+        raise
+
+    result["removed_paths"] = [
+        path.relative_to(root).as_posix() for path in removable
+    ]
+    return result
+
+
+def _git_object_kind(root: Path, head: str, path: str) -> str | None:
+    output = run_git_bytes(
+        root,
+        ["--literal-pathspecs", "ls-tree", "-d", "-z", head, "--", path],
+    )
+    if not output:
+        output = run_git_bytes(
+            root,
+            ["--literal-pathspecs", "ls-tree", "-z", head, "--", path],
+        )
+    record = next((item for item in output.split(b"\0") if item), None)
+    if record is None:
+        return None
+    meta = record.partition(b"\t")[0].decode("ascii", errors="replace").split()
+    if len(meta) != 3 or meta[0] == "120000" or meta[1] == "commit":
+        return None
+    return "directory" if meta[1] == "tree" else "file"
+
+
+def _direct_source_path(root: Path, query: str) -> dict | None:
+    stripped = query.strip().strip("`'\"")
+    candidates: list[str] = []
+    if stripped and not any(character.isspace() for character in stripped):
+        candidates.append(stripped)
+    candidates.extend(match.strip() for match in re.findall(r"`([^`]+)`", query))
+    candidates.extend(
+        token.strip("'\"`()[]{}<>,;:!?")
+        for token in query.split()
+        if "/" in token or "." in token
+    )
+    candidates = list(dict.fromkeys(candidate for candidate in candidates if candidate))
+    if not candidates:
+        return None
+    head = run_git_bytes(root, ["rev-parse", "HEAD"]).decode().strip()
+    files = [
+        path
+        for path in committed_tree_paths(root, head)
+        if is_context_relevant_path(path) and not is_generated_doc_path(path)
+    ]
+    directories = {
+        parent.as_posix()
+        for path in files
+        for parent in Path(path).parents
+        if parent.as_posix() not in {".", ""}
+    }
+    matches: set[str] = set()
+    for candidate in candidates:
+        if candidate in files or candidate in directories:
+            matches.add(candidate)
+        elif "/" not in candidate:
+            matches.update(
+                path
+                for path in [*files, *directories]
+                if Path(path).name == candidate
+            )
+    if len(matches) != 1:
+        return None
+    path = next(iter(matches))
+    kind = _git_object_kind(root, head, path)
+    if kind is None:
+        return None
+    current = root / path
+    if (
+        symlink_parent(root, path)
+        or current.is_symlink()
+        or (kind == "file" and not current.is_file())
+        or (kind == "directory" and not current.is_dir())
+    ):
+        return None
+    return {
+        "mode": "path",
+        "path": path,
+        "path_kind": kind,
+        "bypass_project_context": True,
+    }
+
+
+IMPACT_QUERY_RE = re.compile(
+    r"(?i)(?:영향|파급|impact|affect(?:ed|s|ing)?|blast\s+radius)"
+)
+
+
+def _requests_impact_guide(query: str, path: str) -> bool:
+    prose = query
+    for path_form in sorted(
+        {path, PurePosixPath(path).name}, key=len, reverse=True
+    ):
+        prose = prose.replace(path_form, " ")
+    return IMPACT_QUERY_RE.search(prose) is not None
+
+
+def _related_guide(
+    route_index: list[dict], dependencies: dict[str, dict], path: str
+) -> dict | None:
+    matches: list[tuple[int, int, str, dict]] = []
+    for route in route_index:
+        if route.get("type") != "guide":
+            continue
+        scopes = dependencies.get(route["route_path"], {}).get(
+            "source_paths", []
+        )
+        overlapping = [
+            scope
+            for scope in scopes
+            if scope == "."
+            or path == scope
+            or path.startswith(f"{scope.rstrip('/')}/")
+            or scope.startswith(f"{path.rstrip('/')}/")
+        ]
+        if not overlapping:
+            continue
+        matches.append(
+            (
+                int(path in overlapping),
+                max(len(PurePosixPath(scope).parts) for scope in overlapping),
+                route["route_id"],
+                route,
+            )
+        )
+    if not matches:
+        return None
+    best_score = max((exact, depth) for exact, depth, _, _ in matches)
+    best = [
+        route
+        for exact, depth, _, route in matches
+        if (exact, depth) == best_score
+    ]
+    return best[0] if len(best) == 1 else None
+
+
+def _context_href(consumer_root: Path, context_root: Path, route_path: str) -> str:
+    relative = Path(os.path.relpath(context_root / route_path, consumer_root)).as_posix()
+    return quote(relative, safe="/._-")
+
+
+def _safe_metadata_route(context_root: Path, route: object) -> bool:
+    if not isinstance(route, dict):
+        return False
+    route_path = route.get("route_path")
+    if not isinstance(route_path, str):
+        return False
+    if route_path == DEFAULT_DOC:
+        valid_shape = (
+            route.get("route_id") == "home"
+            and route.get("type") == "guide"
+            and route.get("area_path") is None
+        )
+    else:
+        expected_area = area_index_for_route(route_path)
+        valid_shape = expected_area is not None and route.get("area_path") == expected_area
+    if not valid_shape or symlink_parent(context_root, route_path):
+        return False
+    path = context_root / route_path
+    return bool(not path.is_symlink() and path.is_file())
+
+
+def _safe_dependency_path(value: object) -> bool:
+    if not isinstance(value, str) or not value or "\0" in value:
+        return False
+    path = PurePosixPath(value)
+    return not path.is_absolute() and ".." not in path.parts and path.as_posix() == value
+
+
+def _safe_metadata_dependencies(route_index: list[dict], value: object) -> bool:
+    route_paths = {route["route_path"] for route in route_index}
+    if not isinstance(value, dict) or set(value) != route_paths:
+        return False
+    for route_path, dependency in value.items():
+        if not isinstance(route_path, str) or not isinstance(dependency, dict):
+            return False
+        source_paths = dependency.get("source_paths")
+        dependency_paths = dependency.get("dependency_paths")
+        if not isinstance(source_paths, list) or not isinstance(dependency_paths, list):
+            return False
+        if not all(_safe_dependency_path(path) for path in [*source_paths, *dependency_paths]):
+            return False
+        if not set(source_paths).issubset(dependency_paths):
+            return False
+    return True
+
+
+def _safe_context_home_href(
+    consumer_root: Path, context_root: Path
+) -> str | None:
+    try:
+        home = context_root / DEFAULT_DOC
+        if (
+            symlink_parent(context_root, DEFAULT_DOC)
+            or home.is_symlink()
+            or not home.is_file()
+        ):
+            return None
+        from validate_project_context import _validate_document_content
+
+        docs = discover_docs(context_root, DEFAULT_DOC)
+        if _validate_document_content(
+            context_root, [DEFAULT_DOC], None, managed_docs=docs
+        ):
+            return None
+        return _context_href(consumer_root, context_root, DEFAULT_DOC)
+    except (OSError, UnicodeError, ValueError):
+        return None
+
+
+def _routing_failure(home_href: str | None, reason: str, **extra: object) -> dict:
+    result = {"mode": "routing", "matched": False, "reason": reason, **extra}
+    if home_href is not None:
+        result["fallback"] = {"home_path": home_href}
+    return result
+
+
+def _verified_metadata_projection(
+    context_root: Path, metadata: dict, route_index: list[dict]
+) -> dict | None:
+    try:
+        from validate_project_context import validate_lookup_projection
+
+        projection, errors = validate_lookup_projection(context_root, metadata)
+        if (
+            errors
+            or projection is None
+            or projection["routes"] != route_index
+            or read_json(context_root / DEFAULT_METADATA) != metadata
+        ):
+            return None
+        return projection
+    except (KeyError, OSError, UnicodeError, ValueError):
+        return None
+
+
+def lookup_context(root: Path, query: str, *, area: str | None = None) -> dict:
+    require_git_repository(root)
+    direct = _direct_source_path(root, query)
+    if direct and not _requests_impact_guide(query, direct["path"]):
+        return direct
+    canonical = shared_context_root(root) or root
+    home_href = _safe_context_home_href(root, canonical)
+
+    def fail(reason: str, **extra: object) -> dict:
+        if direct is not None:
+            return direct
+        return _routing_failure(home_href, reason, **extra)
+
+    metadata_path = canonical / DEFAULT_METADATA
+    if (
+        symlink_parent(canonical, DEFAULT_METADATA)
+        or metadata_path.is_symlink()
+        or (metadata_path.exists() and not metadata_path.is_file())
+    ):
+        return fail("unsafe-metadata-path")
+    metadata = read_json(metadata_path)
+    if not isinstance(metadata, dict) or metadata.get("schema_version") != SCHEMA_VERSION:
+        return fail("missing-or-invalid-metadata")
+    route_index = metadata.get("route_index")
+    doc_hashes = metadata.get("doc_hashes")
+    if not isinstance(route_index, list) or not isinstance(doc_hashes, dict):
+        return fail("missing-route-index")
+    if not route_index or not all(
+        _safe_metadata_route(canonical, route) for route in route_index
+    ):
+        return fail("unsafe-route-index")
+    dependencies = metadata.get("route_dependencies")
+    if not _safe_metadata_dependencies(route_index, dependencies):
+        return fail("unsafe-route-dependencies")
+    stale = [
+        route.get("route_path")
+        for route in route_index
+        if isinstance(route, dict)
+        and isinstance(route.get("route_path"), str)
+        and page_content_hashes(canonical, [route["route_path"]]).get(
+            route["route_path"]
+        )
+        != doc_hashes.get(route["route_path"])
+    ]
+    if stale:
+        return fail("stale-route-index", stale_routes=stale)
+    verified = _verified_metadata_projection(canonical, metadata, route_index)
+    if verified is None:
+        return fail("stale-or-invalid-metadata")
+    route_index = verified["routes"]
+    dependencies = verified["dependencies"]
+    routes_by_id = {route["route_id"]: route for route in route_index}
+
+    def validate_selected(routes: list[dict]) -> bool:
+        nonlocal dependencies
+        route_ids = {
+            route.get("route_id")
+            for route in routes
+            if isinstance(route.get("route_id"), str)
+        }
+        if any(route_id not in routes_by_id for route_id in route_ids):
+            return False
+        try:
+            from validate_project_context import validate_lookup_routes
+
+            selected_dependencies, errors = validate_lookup_routes(
+                canonical,
+                verified,
+                [routes_by_id[route_id] for route_id in sorted(route_ids)],
+            )
+        except (KeyError, OSError, UnicodeError, ValueError):
+            return False
+        if errors or selected_dependencies is None:
+            return False
+        dependencies = {**dependencies, **selected_dependencies}
+        return read_json(canonical / DEFAULT_METADATA) == metadata
+
+    def enrich(route: dict) -> dict:
+        route_path = route["route_path"]
+        dependency = dependencies.get(route_path, {})
+        status = route_scope_status(
+            root,
+            verified["source_commit"],
+            list(dependency.get("dependency_paths") or []),
+        )
+        unsafe_paths = [
+            path
+            for path in dependency.get("dependency_paths", [])
+            if path != "."
+            and (
+                symlink_parent(root, path) is not None
+                or (root / path).is_symlink()
+            )
+        ]
+        status["unsafe_paths"] = unsafe_paths
+        status["trusted"] = bool(
+            status["trusted"] and not unsafe_paths
+        )
+        return {
+            **route,
+            "route_href": _context_href(root, canonical, route_path),
+            "source_paths": [
+                path
+                for path in dependency.get("source_paths", [])
+                if path not in unsafe_paths
+            ],
+            "guide_body_trusted": bool(
+                route.get("type") == "guide" and status["trusted"]
+            ),
+            "scope_status": status,
+        }
+
+    if direct is not None:
+        related = _related_guide(route_index, dependencies, direct["path"])
+        if related is not None and validate_selected([related]):
+            direct["related_guide"] = enrich(related)
+        return direct
+
+    result = lookup_routes(route_index, query, area=area)
+    exposed: list[dict] = []
+    selected = result.get("selected_routes")
+    if isinstance(selected, dict) and isinstance(selected.get("primary"), dict):
+        exposed.append(selected["primary"])
+    for key in ("candidates", "preview"):
+        value = result.get(key)
+        if isinstance(value, list):
+            exposed.extend(route for route in value if isinstance(route, dict))
+    if not validate_selected(exposed):
+        return fail("stale-or-invalid-metadata")
+
+    if isinstance(selected, dict) and isinstance(selected.get("primary"), dict):
+        selected["primary"] = enrich(selected["primary"])
+    if isinstance(result.get("candidates"), list):
+        result["candidates"] = [enrich(route) for route in result["candidates"]]
+    if isinstance(result.get("preview"), list):
+        result["preview"] = [enrich(route) for route in result["preview"]]
+    fallback = result.get("fallback")
+    if isinstance(fallback, dict):
+        if fallback.get("kind") == "area-index" and isinstance(
+            fallback.get("area_path"), str
+        ):
+            fallback["area_href"] = _context_href(
+                root, canonical, fallback["area_path"]
+            )
+        else:
+            fallback["home_path"] = home_href
+    else:
+        result.pop("fallback", None)
+    result["mode"] = "routing"
+    return result
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Plan, finalize, validate, remove, or query project-context schema v3."
+    )
+    parser.add_argument(
+        "command", choices=["plan", "finalize", "validate", "remove", "lookup"]
+    )
+    parser.add_argument("repo_root", nargs="?", default=".")
+    parser.add_argument(
+        "--write", action="store_true", help="Write _plan.json or apply removal."
+    )
+    parser.add_argument("--expand", help="Expand one current candidate ID.")
+    parser.add_argument("--query", help="Question or exact source path for lookup.")
+    parser.add_argument(
+        "--area", help="Restrict lookup by area directory name or full index path."
+    )
+    parser.add_argument(
+        "--share-worktrees",
+        action="store_true",
+        help="Remove matching shared worktree markers with canonical context.",
+    )
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    if args.share_worktrees and args.command != "remove":
+        parser.error("--share-worktrees requires remove")
     root = Path(args.repo_root).resolve()
-    if not root.exists() or not root.is_dir():
+    if not root.is_dir():
         print(f"repo root is not a directory: {root}", file=sys.stderr)
         return 2
     try:
-        require_git_repository(root)
-    except ValueError as error:
-        print(str(error), file=sys.stderr)
-        return 2
-    write_commands = {
-        "write-plan",
-        "delete-plan",
-        "sync-index",
-        "record",
-        "finalize",
-    }
-    writes_context = args.command in write_commands or (
-        args.command == "migrate" and args.apply
-    )
-    if writes_context and shared_agent_files(root):
-        print(
-            "project context writes are disabled in a shared worktree; "
-            "run the command in the canonical worktree linked from AGENTS.md",
-            file=sys.stderr,
-        )
-        return 2
-    if args.command == "coverage-members":
-        if not args.source_commit or not args.candidate_id:
-            print(
-                "coverage-members requires --source-commit and --candidate-id",
-                file=sys.stderr,
-            )
-            return 2
-        try:
-            details = coverage_candidate_details(
-                root, args.source_commit, args.candidate_id
-            )
-        except ValueError as error:
-            print(str(error), file=sys.stderr)
-            return 1
-        if args.json:
-            print(safe_json_dumps(details))
-        else:
-            print(f"coverage candidate: {details['id']}")
-            print(f"source commit: {details['source_commit']}")
-            for path in details["member_paths"]:
-                print(json.dumps(path, ensure_ascii=True))
-        return 0
-    if args.command == "domain-members":
-        if not args.source_commit or not args.candidate_id:
-            print(
-                "domain-members requires --source-commit and --candidate-id",
-                file=sys.stderr,
-            )
-            return 2
-        try:
-            details = domain_candidate_details(
-                root, args.source_commit, args.candidate_id
-            )
-        except ValueError as error:
-            print(str(error), file=sys.stderr)
-            return 1
-        if args.json:
-            print(safe_json_dumps(details))
-        else:
-            print(f"Spring domain candidate: {details['id']}")
-            print(f"source commit: {details['source_commit']}")
-            for path in details["member_paths"]:
-                print(json.dumps(path, ensure_ascii=True))
-        return 0
-    if args.command in {"plan", "write-plan"}:
-        try:
-            plan = build_plan(root, DEFAULT_DOC, DEFAULT_METADATA)
-        except ValueError as error:
-            print(str(error), file=sys.stderr)
-            return 1
-        if args.command == "write-plan":
-            if (root / DEFAULT_TEMP_PLAN).is_symlink():
-                print(f"temporary plan path must not be a symlink: {DEFAULT_TEMP_PLAN}", file=sys.stderr)
-                return 1
-            try:
-                plan_path = write_temp_plan(root, DEFAULT_TEMP_PLAN, plan)
-            except ValueError as error:
-                print(str(error), file=sys.stderr)
-                return 1
-            if args.json:
-                print(safe_json_dumps(
-                    {
-                        "plan_path": DEFAULT_TEMP_PLAN,
-                        "recommended_action": plan.get("recommended_action"),
-                        "required_actions": plan.get("required_actions", []),
-                        "previous_commit": plan.get("previous_commit"),
-                        "previous_updated_at": plan.get("previous_updated_at"),
-                        "previous_commit_source": plan.get("previous_commit_source"),
-                        "last_update_metadata": plan.get("last_update_metadata"),
-                        "last_update_metadata_source": plan.get("last_update_metadata_source"),
-                        "context_lineage_conflict": plan.get("context_lineage_conflict"),
-                        "docs": plan.get("docs", []),
-                        "pages": plan.get("pages", []),
-                        "indexes": plan.get("indexes", []),
-                        "migration_required": plan.get("migration_required", False),
-                        "wiki_structure_errors": plan.get("wiki_structure_errors", []),
-                        "missing_last_update_warning": plan.get("missing_last_update_warning"),
-                        "soft_diff_budget_warning": plan.get("soft_diff_budget_warning"),
-                        "soft_diff_budget_warnings": plan.get("soft_diff_budget_warnings", []),
-                        "structure_review_required": plan.get("structure_review_required", False),
-                        "structure_issues": plan.get("structure_issues", []),
-                        "git_summary": plan.get("git_summary"),
-                        "source_change_paths": plan.get("source_change_paths", []),
-                        "coverage_version": plan.get("coverage_version"),
-                        "coverage_candidates": plan.get("coverage_candidates", []),
-                        "coverage_resolutions": plan.get("coverage_resolutions", []),
-                        "coverage_review_required": plan.get(
-                            "coverage_review_required", False
-                        ),
-                        "domain_inventory_version": plan.get(
-                            "domain_inventory_version"
-                        ),
-                        "domain_candidates": plan.get("domain_candidates", []),
-                        "domain_resolutions": plan.get("domain_resolutions", []),
-                        "retired_domain_candidates": plan.get(
-                            "retired_domain_candidates", []
-                        ),
-                        "domain_review_required": plan.get(
-                            "domain_review_required", False
-                        ),
-                        "domain_metadata_invalid": plan.get(
-                            "domain_metadata_invalid", False
-                        ),
-                        "local_only_context_drift": plan.get(
-                            "local_only_context_drift", []
-                        ),
-                        "ignored_worktree_source_paths": plan.get(
-                            "ignored_worktree_source_paths", []
-                        ),
-                        "affected_docs": plan.get("affected_docs", {}),
-                        "changed_context_pages": plan.get("changed_context_pages", []),
-                        "changed_context_indexes": plan.get(
-                            "changed_context_indexes", []
-                        ),
-                        "related_review_candidates": plan.get("related_review_candidates", {}),
-                        "unmapped_changes": plan.get("unmapped_changes", []),
-                        "generated_context_doc_changes": plan.get("generated_context_doc_changes", []),
-                        "renamed_paths": plan.get("renamed_paths", []),
-                    }
-                ))
-            else:
-                print(f"draft plan written: {plan_path.relative_to(root).as_posix()}")
-                print(f"recommended_action: {plan.get('recommended_action')}")
-            return 0
-        if args.json:
-            print(safe_json_dumps(plan))
-        else:
-            print(format_plan(plan))
-        return 0
-
-    if args.command == "delete-plan":
-        try:
-            message, deleted = delete_temp_plan(root, DEFAULT_TEMP_PLAN)
-        except ValueError as error:
-            print(str(error), file=sys.stderr)
-            return 1
-        if args.json:
-            print(safe_json_dumps({"plan_path": DEFAULT_TEMP_PLAN, "deleted": deleted}))
-        else:
-            print(message)
-        return 0
-
-    if args.command == "migrate":
-        try:
+        if args.command == "plan":
+            if args.write and args.expand:
+                raise ValueError("plan --write and --expand are mutually exclusive")
+            if args.write and shared_agent_files(root):
+                raise ValueError(
+                    "project context writes are disabled in a shared worktree"
+                )
             result = (
-                apply_wiki_migration(root, DEFAULT_DOC, args.mode)
-                if args.apply
-                else build_wiki_migration(root, DEFAULT_DOC)
+                expand_candidate(root, args.expand)
+                if args.expand
+                else build_plan(root)
             )
-        except (OSError, ValueError) as error:
-            print(str(error), file=sys.stderr)
-            return 1
-        if args.json:
-            print(safe_json_dumps(result))
-        elif args.apply:
-            print(f"wiki migration applied: schema {SCHEMA_VERSION}")
-            print(f"moved pages: {len(result.get('moves', {}))}")
-            print(f"created indexes: {len(result.get('created_indexes', []))}")
-            if result.get("coverage_pending"):
-                print(
-                    "coverage review pending: run write-plan, resolve every "
-                    "repository coverage candidate, then finalize"
-                )
-            if result.get("domain_pending"):
-                print(
-                    "Spring domain review pending: run write-plan, resolve every "
-                    "Spring domain candidate, then finalize"
-                )
-        else:
-            print(f"wiki migration plan: schema {result.get('from_schema_version')} -> {SCHEMA_VERSION}")
-            print(f"moved pages: {len(result.get('moves', {}))}")
-            print(f"created indexes: {len(result.get('created_indexes', []))}")
-            print("read-only; pass --apply to write")
-        return 0
+            if args.write:
+                path = write_plan(root, result)
+                result = {
+                    "plan_path": path.relative_to(root).as_posix(),
+                    "plan_id": result["plan_id"],
+                    "head": result["head"],
+                    "candidate_count": len(result["candidates"]),
+                    "pending_count": sum(
+                        entry["resolution"] == "pending"
+                        for entry in result["resolutions"]
+                    ),
+                    "required_actions": result["required_actions"],
+                }
+        elif args.command == "finalize":
+            result = finalize_context(root)
+        elif args.command == "validate":
+            from validate_project_context import validate
 
-    if args.command == "sync-index":
-        try:
-            result = sync_context_index(root, DEFAULT_DOC)
-        except ValueError as error:
-            print(str(error), file=sys.stderr)
-            return 1
-        if args.json:
-            print(safe_json_dumps(result))
-        elif result.get("skipped"):
-            print(f"context index unchanged: {result.get('reason')}")
-        else:
-            state = "updated" if result.get("changed") else "current"
-            print(f"context indexes {state}: {DEFAULT_DOC}")
-            print(f"area indexes: {result.get('indexes')}")
-        return 0
-
-    if args.command == "snapshot":
-        try:
-            docs = discover_docs(root, DEFAULT_DOC)
-            content_hash = docs_content_hash(root, docs)
-        except ValueError as error:
-            print(str(error), file=sys.stderr)
-            return 1
-        if args.json:
-            print(safe_json_dumps({"content_hash": content_hash, "docs": docs}))
-        else:
-            print(content_hash)
-        return 0
-
-    if args.command == "finalize":
-        if not args.source_commit:
-            print("--source-commit is required for finalize", file=sys.stderr)
-            return 2
-        try:
-            result = finalize_context(
+            code, messages, warnings = validate(root)
+            result = {"ok": code == 0, "errors": messages, "warnings": warnings}
+            if args.json:
+                print(safe_json_dumps(result))
+            else:
+                for message in messages:
+                    print(f"ERROR: {message}")
+                for warning in warnings:
+                    print(f"WARNING: {warning}")
+            return code
+        elif args.command == "remove":
+            result = remove_context(
                 root,
-                DEFAULT_DOC,
-                DEFAULT_METADATA,
-                args.mode,
-                args.if_changed,
-                args.before_hash,
-                source_commit=args.source_commit,
+                write=args.write,
+                share_worktrees=args.share_worktrees,
             )
-        except (OSError, ValueError) as error:
-            print(str(error), file=sys.stderr)
-            return 1
-        if args.json:
-            print(safe_json_dumps(result))
         else:
-            state = "written" if result["metadata_written"] else "unchanged"
-            print(f"project context finalized: metadata {state}")
-            history_state = "written" if result["history_written"] else "unchanged"
-            print(f"history: {history_state}")
-            counts = result["document_counts"]
-            print(format_wiki_document_counts(counts))
-            print(f"warnings: {len(result['warnings'])}")
-        return 0
-
-    plan_path = root / DEFAULT_TEMP_PLAN
-    if plan_path.exists() or plan_path.is_symlink():
-        print(f"temporary plan must be deleted before recording metadata: {DEFAULT_TEMP_PLAN}", file=sys.stderr)
-        return 1
-    doc_path = root / DEFAULT_DOC
-    metadata_path = root / DEFAULT_METADATA
-    if doc_path.is_symlink() or not doc_path.is_file():
-        print(f"primary context document must be a regular file before recording metadata: {DEFAULT_DOC}", file=sys.stderr)
-        return 1
-    if metadata_path.is_symlink():
-        print(f"metadata path must not be a symlink: {DEFAULT_METADATA}", file=sys.stderr)
-        return 1
-
-    try:
-        metadata = record_metadata(
-            root,
-            DEFAULT_DOC,
-            DEFAULT_METADATA,
-            args.mode,
-            args.if_changed,
-            args.before_hash,
-        )
-    except ValueError as error:
+            if not args.query:
+                raise ValueError("lookup requires --query")
+            result = lookup_context(root, args.query, area=args.area)
+    except (OSError, ValueError) as error:
         print(str(error), file=sys.stderr)
         return 1
-    if args.json:
-        print(safe_json_dumps(metadata))
-    elif metadata.get("skipped"):
-        print(f"metadata unchanged: {DEFAULT_METADATA}")
-        print(f"reason: {metadata.get('reason')}")
-    elif metadata.get("review_only"):
-        print(f"documentation unchanged; review baseline written: {DEFAULT_METADATA}")
-        print(f"source_commit: {metadata.get('source_commit_short') or metadata.get('source_commit')}")
-        print(f"reviewed_commit: {metadata.get('reviewed_commit')}")
-    else:
-        print(f"metadata written: {DEFAULT_METADATA}")
-        print(f"source_commit: {metadata.get('source_commit_short') or metadata.get('source_commit')}")
-        counts = wiki_document_counts(
-            DEFAULT_DOC,
-            metadata.get("pages", []),
-            metadata.get("indexes", []),
-        )
-        print(format_wiki_document_counts(counts))
+    print(safe_json_dumps(result))
     return 0
 
 

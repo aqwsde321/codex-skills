@@ -1,85 +1,97 @@
 # 작성 지침
 
-## 소스 조사
+## 조사 기준
 
-`init`과 `update`는 실행 시작 시 고정한 committed `HEAD`를 source 기준으로 사용한다. 파일 목록·내용·검색 결과도 해당 Git tree에서 읽는다. 미커밋·untracked source는 존재하지 않는 것으로 취급한다.
+`init`과 `update`는 실행 시작 시 고정한 committed `HEAD`를 조사한다. 파일 목록·검색·본문 근거도 같은 tree에서 확인한다. current worktree를 읽는 탐색 도구의 결과는 pinned `git show`·`git grep`과 대조하기 전까지 근거로 쓰지 않는다.
 
-저장소 지침에 정의된 코드 탐색 도구가 current worktree를 읽는다면 결과를 그대로 근거로 쓰지 않는다. worktree가 clean하거나 필요한 내용을 고정한 commit의 `git show`·`git grep` 결과와 대조한 경우에만 사용한다. 후보가 좁혀지면 필요한 committed 파일만 읽는다.
+우선 확인:
 
-우선 후보:
-
-- `AGENTS.md`, `CLAUDE.md`, `README.md`
-- package/build manifest와 lockfile
+- 저장소 지침, README, build/package manifest
 - app entrypoint, route/controller, schema/migration
-- tests/evals, CI, Docker, operational script
-- 기존 docs, runbook, ADR
-- plan의 affected, 1-hop candidate, unmapped 파일
+- tests/evals, CI, Docker, 운영 script
+- 기존 docs, runbook, ADR, glossary
+- plan candidate의 scope와 member
 
-init에서는 plan의 repository coverage candidate를 모두 검토한다. 표시된 sample은 방향을 잡는 용도이며 candidate 전체를 검토했다는 증거가 아니다. 고정한 tree의 `git ls-tree`, candidate root, entrypoint, 주요 호출·상태·테스트를 확인하고 각 candidate를 `documented`, `backlog`, `ignored`로 해소한다. candidate가 64개를 넘으면 helper는 가장 깊은 공통 directory의 sibling부터 결정적으로 병합하며, 더 가까운 경계에서 줄일 수 없을 때만 상위 경계로 올라간다. `group-*`는 `coverage-members`로 해당 candidate만 펼쳐 member 범위를 확인한다. inventory에서 제외된 private-key, credential, secret directory·복합 secret filename은 직접 열지 않는다.
+sample path는 방향만 잡는다. candidate를 해소하려면 `plan --expand`로 member를 확인하고 route scope가 전체 member를 포함하게 한다. inventory에서 제외된 credential·secret·generated·vendored tree는 읽지 않는다.
 
-coverage bucket 이름을 그대로 concept 이름으로 복사하지 않는다. concept taxonomy는 파일 배치가 아니라 실제 소유권, workflow, domain 경계에서 도출한다.
+커밋 이력은 현재 source만으로 이유를 판단하기 어려운 핵심 흐름에만 좁게 사용한다. 커밋 메시지만 사실 근거로 쓰지 않는다.
 
-plan의 `project_profile.id`가 `spring`이면 [Spring 조사 지침](spring.md)을 적용한다. profile은 committed build·source·configuration 경로에서 만든 조사 힌트이며 문서 taxonomy가 아니다.
+## 프로젝트별 생성 방식
 
-Spring init에서는 plan의 domain candidate도 모두 검토한다. sample로 방향을 잡고 필요한 후보만 `domain-members`로 펼쳐 module root, Controller·entity·service·외부 연동 member를 확인한다. helper는 pinned source의 최상위 Java/Kotlin 선언명만 기계적으로 읽으며 본문을 plan에 넣지 않는다. 서로 다른 실제 업무 경계는 각각 전용 concept로 작성한다. 초기 12개 soft cap을 이유로 합치지 않는다. heuristic이 같은 업무를 잘못 나눴거나 기술 경계를 업무 도메인처럼 잡았다면 source 근거를 확인한 뒤 backlog 또는 구체적 ignore로 명시한다.
+고정 taxonomy나 문서 수를 적용하지 않는다. 다음 신호에서 최소 구조를 고른다.
 
-init에서는 고정한 `HEAD`까지의 최근 `git log`, 선별적 `git show`와 `git blame`으로 핵심 workflow의 이유를 확인한다. 커밋 메시지만 근거로 쓰지 않는다. 기존 문서와 source가 충돌하면 committed `HEAD` source를 우선하고 확인되지 않은 내용은 `확인 필요`로 표시한다.
+| 저장소 신호 | 생성 방식 |
+|---|---|
+| 작고 응집된 단일 도구·라이브러리 | 홈 하나를 `single-page` guide로 사용 |
+| 독립 소유권·변경 경계가 여러 개 | `multi-page` 홈과 area별 route 생성 |
+| 규칙·상태 전이·실패 처리가 안정적 | guide route로 설명 |
+| 구현이 흩어져 있거나 진입점·검색 순서가 더 안정적 | search route로 시작 위치·검색법·검증 위치만 기록 |
+| monorepo·멀티모듈 | 제품·소유권·배포 경계를 area 후보로 삼고 공통 코드는 실제 소비 흐름에 연결 |
+| docs/config/operations 중심 영역 | 설명을 억지로 만들지 않고 search-only area 허용 |
+| Spring profile | 일반 coverage와 별도로 Spring 후보를 검토하고 [spring.md](spring.md) 적용 |
+| glossary 존재 | exact canonical term을 `context_path + canonical_terms`로 연결 |
+| 한국어 질문, 영어 코드 | 한국어는 `user_terms`, 실제 식별자는 `code_terms`로 분리 |
 
-큰 repo에서 병렬 read-only 조사가 유용하면 좁은 area 단위로 나눈다. 최종 문장과 source 근거는 메인 agent가 직접 검증한다.
+directory bucket이나 framework layer를 route taxonomy로 복사하지 않는다. Controller·Service·Repository별 문서보다 실제 workflow, domain, integration, operation 경계를 우선한다.
+
+## Guide와 search 선택
+
+guide는 본문이 source 재조사 비용을 줄이고 변경 판단을 보존할 때 만든다. 다음을 필요한 만큼 쓴다.
+
+- 무엇이며 왜 존재하는가
+- actor, 상태, 데이터 흐름
+- 정상·실패·보상 흐름
+- 함께 확인할 경계
+- 실행·테스트·운영 검증
+- 미확정 사항
+- 정확한 `## 근거`
+
+search는 설명이 빨리 stale되거나 질문마다 탐색 경로가 달라도 공통 시작점이 있을 때 만든다. `## 시작 위치`, `## 검색법`, `## 검증 위치`, `## 근거`를 짧게 유지한다. 검색 문자열은 실제 코드명·annotation·설정 key처럼 재현 가능한 단서를 사용한다.
+
+guide와 search는 품질 등급이 아니다. 설명할 안정된 지식이 없는데 guide를 채우거나, 이미 합의된 핵심 규칙을 search로 숨기지 않는다.
+
+## Term 작성
+
+- `user_terms`: 사용자가 실제로 물을 표현. 첫 항목은 자기 route를 유일하게 고르는 대표 질문어, 이후는 한국어 동의어·업무 표현
+- `canonical_terms`: glossary의 exact 용어. 의미를 복제하지 않음
+- `context_path`: canonical term이 정의된 파일 하나
+- `code_terms`: route scope의 pinned source에 실제로 존재하는 식별자
+- `read_when`: 비슷한 route 사이의 의도 차이
+
+예시:
+
+```yaml
+user_terms: ["주문 취소", "주문 철회"]
+canonical_terms: ["Cancellation"]
+context_path: CONTEXT.md
+code_terms: ["CancelOrderCommand", "cancelOrder"]
+read_when: 취소 가능 조건이나 환불·재고 복원 동작을 조사할 때
+```
+
+일반 단어를 넓게 넣으면 동률이 늘어난다. 첫 `user_terms`는 단독 lookup으로 자기 route에 roundtrip되는지 확인하고, route를 실제로 구분하는 구체 표현만 쓴다. `order`, `purchase`, `cancellation`이 코드에 없다면 `code_terms`가 아니라 user 또는 canonical term이다.
+
+glossary 의미·경계가 불분명해도 project-context 안에서 새 정의를 만들지 않는다. 기존 exact term을 연결할 수 없으면 canonical fields를 생략한다. 서로 다른 정의가 충돌하거나 새 경계를 합의해야 할 때만 `$domain-modeling`을 사용한다.
 
 ## 작성 원칙
 
-- 파일 inventory보다 시스템이 왜 그렇게 작동하는지 설명한다.
-- 제품·비즈니스 규칙, 상태 전이, 소유권, 변경 위험, 검증 방법을 기록한다.
-- 주요 주장 가까이에 repo-relative Markdown source link를 둔다.
-- 같은 개념은 한 canonical page에 쓰고 다른 page에서는 관계 문장으로 링크한다.
-- 홈에 concept 상세를 복제하지 않는다.
-- 현재 worktree의 기존 project-context 문서에서 정확한 문장과 사용자 추가 내용은 보존하고 stale한 주장만 고친다.
-- formatting-only, wording polish, table reorder를 update 이유로 삼지 않는다.
-- source 변경이 작으면 보통 영향 page도 작게 유지한다.
-- page가 얇아도 독립 개념이면 유지할 수 있다. 근거·판단 가치가 없을 때만 합친다.
-- 의미 없는 reciprocal link나 링크 수 채우기용 문장을 만들지 않는다. 링크만 있거나 `label: [A], [B]` 형태인 navigation 목록은 semantic 관계로 인정되지 않는다. `Depends on: [A]`, `Calls: [B]`처럼 관계 동작을 명시한 canonical label은 예외다.
-- noncanonical `label:`로 시작해 마지막 링크에서 끝나는 행은 링크 사이 단어와 언어에 무관하게 navigation으로 판정한다. 관계를 표현하려면 canonical label을 쓰거나, label 없는 일반 문장으로 쓰거나, 마지막 링크 뒤에 설명을 이어 쓴다.
-- canonical relation label을 `**...**` 또는 `__...__`로 강조해도 semantic 판정은 같다.
+- 홈은 무엇이 어디 있는지만 알려주고 상세 내용은 route로 연결한다.
+- 파일 inventory보다 시스템 동작과 변경 판단을 기록한다.
+- 같은 설명은 한 guide에만 두고 다른 route에서는 관계와 탐색 순서만 적는다.
+- 정확한 사용자 문장은 보존하고 pinned source와 충돌하는 주장만 고친다.
+- formatting-only 변경을 update 이유로 삼지 않는다.
+- source 변경 범위가 작으면 영향 route도 작게 유지한다.
+- guide scope는 주장에 필요한 exact file 또는 feature directory만 둔다. technical layer 상위 directory로 coverage를 싸게 만족시키지 않는다. 좁힐 수 없으면 search를 쓴다.
+- area index generated marker를 직접 편집하지 않는다.
+- source scope link는 top-level bullet로만 둔다.
 
-## 개념 문서 내용
-
-필요에 따라 다음을 담는다.
-
-- 무엇이며 왜 존재하는가
-- 주요 actor, 상태, 데이터 흐름
-- 정상·실패·보상 흐름
-- 변경 시 함께 확인할 경계
-- 실행·테스트·운영 검증
-- 관련 concept와 관계 의미
-- 미확정 사항
-- `## 근거`
-
-개념 page의 heading은 내용에 맞게 정한다. 홈은 validator와 작성 계약이 어긋나지 않도록 canonical H2를 쓴다.
-
-- 모든 홈: `## 프로젝트 요약`, `## 변경 판단`
-- single-page 홈 추가: `## 검증 방법`, `## 주요 흐름`
-
-읽는 사람이 변경 판단을 내리는 데 필요한 정보만 쓴다.
-
-## 문서화 백로그
-
-source 변화가 중요하지만 이번 run에서 concept로 확정하기 이르면 홈의 optional `## 문서화 백로그`에 남긴다.
-
-```md
-- 정산 재처리 — 근거: [worker](../src/settlement/worker.ts) — 사유: 운영 재시도 정책 확인 필요
-```
-
-backlog는 source link와 구체적 사유가 필요하다. 단순히 page budget을 채우기 위한 대기열로 쓰지 않는다. 이후 해당 source가 바뀌면 내용을 문서화하거나 backlog 사유를 다시 확인한다.
+관련 route는 꼭 필요할 때 본문 문장으로 연결한다. 자동 semantic graph, reciprocal link 수, 고립 route 경고를 만들지 않는다. 영향 범위는 metadata source map과 current source로 판단한다.
 
 ## 금지 내용
 
 - host absolute path
 - secret, credential, 실제 private endpoint
-- 긴 commit hash history나 전체 파일 목록
+- 전체 파일 목록이나 긴 commit history
 - source로 확인할 수 없는 추측
-- generated index marker 수동 편집
-- generated `HISTORY.md` 수동 편집
-- source map만 있는 빈 concept page
-
-긴 commit 이력은 홈·concept에 넣지 않는다. helper가 관리하는 `HISTORY.md`의 compact 검토 기준은 예외다.
+- glossary 정의 복제
+- generated index·metadata 수동 편집
+- source scope만 있고 판단 가치도 검색법도 없는 빈 route

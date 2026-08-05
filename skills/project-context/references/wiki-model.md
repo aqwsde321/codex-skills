@@ -1,52 +1,39 @@
 # 위키 모델
 
+## 목차
+
+- [문서 트리](#문서-트리)
+- [홈](#홈)
+- [영역 인덱스](#영역-인덱스)
+- [Route frontmatter](#route-frontmatter)
+- [Guide route](#guide-route)
+- [Search route](#search-route)
+- [용어 라우팅](#용어-라우팅)
+- [Lookup read set](#lookup-read-set)
+- [Source와 dependency](#source와-dependency)
+- [Coverage resolution](#coverage-resolution)
+- [Metadata schema v3](#metadata-schema-v3)
+- [Domain modeling 경계](#domain-modeling-경계)
+
 ## 문서 트리
 
 ```text
 docs/project-context.md
 docs/project-context/
-├── HISTORY.md
 ├── <area>/
 │   ├── index.md
-│   └── <concept>.md
-└── .metadata.json
+│   └── <route>.md
+├── .metadata.json
+└── _plan.json          # write run 중에만 존재
 ```
 
-`HISTORY.md`는 helper가 실제 문서 변경 run을 최신순으로 누적하는 generated 이력이다. 일반 위키 탐색, area index, concept 수, metadata `pages`·`indexes`, `content_hash`에서 제외한다. `_plan.md`는 write run 중에만 존재하는 임시 파일이다. 홈, 모든 `index.md`, `HISTORY.md`, `_plan.md`를 제외한 Markdown 문서는 concept page다. concept를 세 단계 이상 중첩하거나 `docs/project-context/` 바로 아래에 평면 page를 두지 않는다.
+홈은 최초 안내, area index는 영역 router, route는 상세 guide 또는 source 검색법이다. 세 단계 이상 중첩하거나 `docs/project-context/` 바로 아래에 route를 두지 않는다. route 없는 area는 만들지 않는다.
 
-area 이름은 architecture, workflow, domain 같은 고정 enum이 아니다. 저장소의 실제 소유권과 탐색 경계를 따른다. concept가 없는 area와 index는 만들지 않는다.
-
-초기 생성은 concept 최대 12개를 soft cap으로 삼고 최소 개수는 강제하지 않는다. 이후 실제 개념이 생길 때 확장한다. 단, Spring domain inventory가 찾아낸 서로 다른 업무 경계를 독립 concept로 해소할 때는 이 cap을 적용하지 않는다. page 수 자체보다 중복, semantic orphan, 근거 없는 얇은 page를 경계한다.
-
-## 저장소 커버리지
-
-helper는 고정한 committed Git tree의 context-relevant 파일을 겹치지 않는 directory bucket으로 나눈다. test, operations, docs, config 같은 큰 root는 별도 후보로 유지하고 source tree는 namespace를 압축한 뒤 필요한 범위만 분할한다. 64개를 넘으면 가장 작은 후보를 결정적으로 묶되 저장소 전체를 한 후보로 축소하지 않는다. 각 항목은 root, scope, file count, membership fingerprint, 최대 3개 sample만 plan에 표시한다. private-key·credential 후보와 명백한 dependency/build artifact는 inventory에서 제외하고 읽지 않는다.
-
-coverage candidate는 문서 taxonomy가 아니다. 여러 candidate를 하나의 workflow나 domain concept로 설명할 수 있고, 하나의 candidate가 여러 concept의 근거가 될 수도 있다. concept 최소 개수는 여전히 강제하지 않는다.
-
-각 candidate는 다음 중 하나로 해소한다.
-
-- `documented`: 홈 또는 concept의 `## 근거`가 candidate member source를 사용함
-- `backlog`: 홈의 `## 문서화 백로그` 한 항목에 candidate member source와 사유가 있음
-- `ignored`: 문서 범위 밖인 구체적 이유가 있음
-
-`pending`, 누락, 중복, 현재 Git tree와 다른 fingerprint의 candidate는 finalize 실패다. 최초 생성과 membership 변경은 `_plan.md` 없는 자동 확정을 허용하지 않는다. 이 gate는 directory 단위 대영역 누락을 줄이지만 semantic domain을 기계적으로 증명하지는 않는다. sample만 보지 말고 candidate root의 entrypoint, 소유권, 호출 흐름을 조사한다.
-
-## Spring 도메인 완전성
-
-Spring profile에서는 coverage와 별도로 Spring module 안의 committed Java/Kotlin production source에서 domain candidate를 만든다. feature package와 최상위 Controller·Service·Repository·entity·Client·Gateway type family를 기준으로 기술 layer를 가로질러 묶고, batch·외부 연동·보안 경계는 업무 key별 후보로 유지한다. root가 아닌 module 후보 ID는 처음부터 module qualifier를 포함하므로 같은 이름의 sibling 추가가 기존 ID를 바꾸지 않는다. 같은 이름도 module이 다르면 별도 후보며, 비-Spring sibling module은 제외한다. 후보는 결정적 조사 목록이며 업무 의미를 기계적으로 증명하지 않는다.
-
-각 후보는 다음 중 하나로 해소한다.
-
-- `concept`: 다른 후보와 공유하지 않는 concept page가 후보 member source를 `## 근거`로 사용함
-- `backlog`: 홈의 `## 문서화 백로그`가 후보 member source와 구체적 사유를 사용함
-- `ignored`: 업무 경계가 아닌 이유를 구체적으로 기록함
-
-`pending`, 누락, fingerprint 변경은 finalize 실패다. 기존 종합 page 하나가 여러 후보 source를 포함해도 후보별 독립 concept로 자동 인정하지 않는다. 실제로 하나의 도메인이라면 중복 concept를 만들지 말고 잘못 분리된 후보를 이유와 함께 `ignored` 처리한다.
+area 이름은 고정 enum이 아니다. 저장소의 실제 소유권과 변경 경계를 따른다. route 수 목표도 두지 않는다. 질문을 정확히 라우팅하는 최소 문서만 만든다.
 
 ## 홈
 
-`docs/project-context.md`는 router다. 프로젝트 개요, 전역 변경 주의점, 선택적 `## 문서화 백로그`, 최소 source 근거를 둔다. concept가 있는 multi-page wiki에서만 helper가 generated `## 컨텍스트 인덱스`를 둔다. body는 4,000자 이하로 유지한다.
+`docs/project-context.md`는 짧게 유지한다. 프로젝트 역할, 주요 area, 전역 변경 판단, 최소 source 근거만 둔다. 상세 흐름과 파일 목록을 복제하지 않는다.
 
 ```yaml
 ---
@@ -54,20 +41,33 @@ generated_by: project-context
 source_commit: <canonical full Git object id>
 updated_at: <YYYY-MM-DDTHH:MM:SS.mmmZ>
 mode: single-page|multi-page
+title: 프로젝트 안내
+description: 저장소 역할과 주요 변경 지점
+read_when: 프로젝트 구조와 질문별 시작점을 찾을 때
 ---
 ```
 
-concept가 없으면 `single-page`, 하나 이상이면 `multi-page`다. home-only도 schema v2로 기록한다.
+route가 없으면 홈이 유일한 guide route다. 이때 아래 route 필드를 함께 선언한다.
+
+```yaml
+id: home
+type: guide
+user_terms: ["프로젝트 구조", "시작 위치"]
+canonical_terms: []
+code_terms: []
+```
+
+route가 하나 이상이면 `multi-page`다. multi-page 홈에는 `id`, `type`, `context_path`, term 배열을 두지 않는다. generated `## 컨텍스트 인덱스`에는 area index만 연결한다.
 
 ## 영역 인덱스
 
-area index의 설명 frontmatter와 marker 바깥 소개 문장은 사람이 관리할 수 있다. marker 내부 목록은 helper만 관리한다.
+area index의 설명 frontmatter와 marker 바깥 소개는 사람이 관리할 수 있다. marker 내부는 helper가 guide와 search를 같은 형식으로 생성한다.
 
 ```yaml
 ---
-title: 결제
-description: 결제 영역의 프로젝트 컨텍스트
-read_when: 결제 관련 코드를 조사하거나 변경할 때
+title: 주문
+description: 주문 생성·변경·취소 영역
+read_when: 주문 관련 질문의 상세 route를 고를 때
 generated_by: project-context-index
 ---
 ```
@@ -77,52 +77,162 @@ generated_by: project-context-index
 <!-- project-context:index:end -->
 ```
 
-`sync-index`는 새 concept의 area index를 생성하고, 홈에는 area index만, area index에는 바로 아래 concept만 연결한다. multi-page 홈에 marker가 없으면 helper가 삽입하지만 한쪽 marker만 있거나 중복되면 write 전에 실패한다. 빈 index는 자동 삭제하지 않고 error로 보고한다.
+search route만 있는 area도 유효하다. 빈 area index는 허용하지 않는다.
 
-## 개념 문서
+## Route frontmatter
+
+모든 route가 다음 필드를 가진다.
 
 ```yaml
 ---
-type: workflow
-title: 주문 취소 흐름
-description: 취소 조건과 환불·재고 복원 과정
-read_when: 주문 취소 API나 환불 상태를 변경할 때
-tags: [orders, refund]
+id: orders.cancel
+type: guide
+title: 주문 취소
+description: 취소 조건과 환불·재고 복원 흐름
+read_when: 주문 취소 동작이나 실패 처리를 변경할 때
+user_terms: ["주문 취소", "주문 철회"]
+canonical_terms: ["Cancellation"]
+context_path: CONTEXT.md
+code_terms: ["CancelOrderCommand", "cancelOrder"]
 ---
 ```
 
-`type`은 저장소에 맞는 자유로운 짧은 값이다. `title` 80자, `description`과 `read_when`은 각각 160자 이하 plain text다. concept title은 area와 무관하게 대소문자를 구분하지 않고 유일해야 한다. `tags`는 선택이다.
+- `id`: route 전역에서 유일하고 안정적인 짧은 ID
+- `type`: `guide` 또는 `search`
+- `title`: 80자 이하 plain text
+- `description`, `read_when`: 각각 160자 이하 plain text
+- `user_terms`: 한국어 질문을 포함한 사용자 표현. 비어 있으면 안 되며 첫 항목은 자기 route를 유일하게 선택하는 대표 질문어
+- `canonical_terms`: glossary의 정확한 용어. 선택
+- `context_path`: canonical term이 정의된 repo-relative 파일. `canonical_terms`와 함께만 사용
+- `code_terms`: 실제 route source 범위에 존재하는 식별자. 선택
 
-본문 heading은 고정하지 않는다. 개념의 목적, 흐름과 규칙, 변경 위험, 검증 방법, 관련 개념을 필요한 만큼 쓴다. `## 근거`와 repo-relative source link는 필수다.
+term 필드는 JSON-compatible YAML 배열만 허용한다. 각 배열은 최대 32개, route 전체는 최대 64개다. `user_terms`·`canonical_terms`는 항목당 160자, `code_terms`는 120자 이하다. 제어·bidi 문자는 허용하지 않으며 각 배열 안에서 정규화 후 중복이면 오류다.
 
-## 의미 링크
+`canonical_terms`는 `context_path` 안의 `**정확한 용어**:` 블록과 정확히 한 번 일치해야 한다. Markdown anchor 안정성에 의존하지 않는다. `code_terms`는 설명용 번역어가 아니라 pinned `reviewed_commit` source에 실제로 존재하는 식별자만 쓴다.
 
-관계를 설명하는 문장 안에서 concept를 연결한다.
+## Guide route
+
+guide는 source를 다시 전부 읽지 않고도 변경 판단을 내릴 수 있는 안정된 설명이다. 본문 heading은 내용에 맞게 정하되 정확한 `## 근거`를 둔다.
+
+`## 근거`의 top-level repo-relative bullet link가 route source scope다.
 
 ```md
-[환불 흐름](../payments/refund.md)은 주문 취소 승인 뒤 시작되며,
-결제사 응답에 따라 보상 처리 상태가 달라진다.
+## 근거
+
+- [취소 서비스](../../../src/orders/CancelOrderService.ts)
+- [취소 테스트](../../../test/orders/CancelOrderService.test.ts)
 ```
 
-semantic graph는 concept 본문 링크만 사용한다. 홈·area index navigation, generated marker, `## 근거` source link는 제외한다. incoming과 outgoing 이웃을 모두 1-hop 검토 후보로 사용한다. 후보는 읽고 영향 여부를 판단할 대상이지 자동 수정 대상이 아니다.
+scope는 파일 또는 디렉터리일 수 있다. 주장에 필요한 exact file 또는 feature directory만 포함한다. 기술 layer 상위 directory가 다른 업무 candidate까지 삼키면 파일로 좁히고, 안정적으로 좁힐 수 없으면 search route를 쓴다. sub-bullet, 다른 section의 링크, 서술 중 inline link는 scope로 세지 않는다.
 
-## 메타데이터 스키마 v2
+## Search route
+
+search는 안정적인 설명보다 시작 경로와 탐색법이 유용한 영역에 쓴다. 다음 H2 네 개만 계약으로 고정한다.
+
+```md
+## 시작 위치
+
+- [주문 모듈](../../../src/orders)
+
+## 검색법
+
+- `CancelOrderCommand`의 생성자와 handler를 찾는다.
+- 상태값을 쓰는 repository와 event consumer를 따라간다.
+
+## 검증 위치
+
+- 취소 service test와 API integration test를 확인한다.
+
+## 근거
+
+- [주문 모듈](../../../src/orders) — route를 유지한 source 근거
+```
+
+search route도 `## 근거`에 pinned `source_commit`에서 확인할 top-level repo-relative link를 둔다. route source scope는 `## 시작 위치` 링크만 사용하며 `## 근거`로 확장하지 않는다.
+
+`code_terms`는 search route에서도 선택이다. validator는 네 canonical H2의 존재, visible non-empty 본문, source link만 기계적으로 검증하며 검색 단서의 의미적 구체성은 authoring review가 판단한다.
+
+## 용어 라우팅
+
+`.metadata.json.route_index`는 route frontmatter의 정규화된 projection이다. lookup은 다음 우선순위로 점수를 계산한다.
+
+1. 질문 전체와 term이 같음
+2. 더 긴 term
+3. `user_terms` > `canonical_terms` > `code_terms`
+4. 서로 다른 일치 term 수
+
+route ID 사전순은 동률 출력 안정성에만 사용한다. `read_when`은 동률 후보의 의도를 구분하며 점수에 넣지 않는다. 각 route의 첫 `user_terms`는 단독 lookup에서 그 route를 유일하게 선택해야 한다. 나머지 term의 동률은 허용한다. 유일 1위는 한 route, 최대 3개 동률은 모든 후보, 3개 초과는 3개 preview와 area/home fallback만 반환한다.
+
+## Lookup read set
+
+helper가 무결성 검사를 위해 내부적으로 읽은 metadata·inventory·source 본문은 모델 입력이 아니다. 모델은 lookup JSON에서 다음 입력만 고른다.
+
+- `mode: path`: 확인된 source 하나. 영향 질문에서 가장 구체적인 scope의 guide가 하나일 때만 `related_guide`도 읽고 최고점 동률이면 생략
+- `routing`의 유일 primary: `route_href` 하나
+- `guide_body_trusted: true`: route로 답하고 필요한 세부가 없을 때만 `source_paths`의 현재 source를 추가 확인
+- `type: search` 또는 `guide_body_trusted: false`: route 안내에 따라 `source_paths`의 현재 source를 조사
+- 최대 3개 동률: JSON의 `read_when`으로 하나를 고른 뒤 해당 route에 위 규칙 적용. 모든 후보 본문을 미리 읽지 않음
+- primary가 없거나 lookup 실패: 반환된 area/home fallback 하나만 읽고 현재 source를 조사. 안전한 fallback이 없으면 context 문서를 열지 않음
+
+## Source와 dependency
+
+모든 route는 source scope를 가져야 한다. route dependency fingerprint는 다음을 묶는다.
+
+- `route_id`와 `type`
+- scope 안 source blob ID
+- 선언한 `code_terms`
+- `context_path`
+- exact canonical term block hash
+
+guide 본문 유효성의 기준은 `source_commit`, route·term·inventory 검토 기준은 `reviewed_commit`이다. explicit finalize에서 본문이 그대로 유효하다고 resolution하면 문서 편집이 없어도 `source_commit`을 pinned HEAD로 전진시킨다.
+
+lookup의 `guide_body_trusted`는 `source_commit`이 current `HEAD`의 ancestor이고 route dependency scope에 `source_commit..HEAD` committed diff, staged·unstaged tracked change, 관련 untracked change, unsafe path가 모두 없을 때만 true다. 이 판정은 consumer worktree root에서 다시 수행한다.
+
+## Coverage resolution
+
+pinned tree에서 세 종류 candidate를 만든다.
+
+- `coverage:<id>`: 저장소 대영역 누락 방지
+- `spring:<id>`: Spring 업무 경계 조사
+- `route:<id>`: 각 route dependency의 최신성 확인
+
+모든 resolution은 같은 구조를 쓴다.
+
+```json
+{
+  "id": "<plan의 id 그대로>",
+  "fingerprint": "<sha256>",
+  "resolution": "guide",
+  "target_path": "docs/project-context/orders/cancellation.md",
+  "reason_code": "",
+  "reason": ""
+}
+```
+
+- `guide`, `search`: `target_path`가 같은 type의 기존 route여야 하며 그 route scope가 candidate member 전체를 포함해야 함. Spring candidate는 자기 member source에 실제 존재하는 route `code_terms`가 하나 이상 필요함
+- `excluded`: `target_path`는 비우고 허용된 `reason_code`와 구체적 `reason`이 필요함
+- `pending`: plan에만 존재하며 finalize 불가
+
+현재 excluded reason code는 heuristic 오탐용 `detector_false_positive` 하나다. vendor·generated·secret은 inventory 전에 필터링하며 excluded로 남발하지 않는다. route candidate는 자기 route로 해소한다. 하나의 업무 흐름을 heuristic이 여러 Spring candidate로 나눈 경우 같은 route를 공유할 수 있지만 각 candidate가 자기 member에 존재하는 route `code_term`을 하나 이상 제공해야 한다.
+
+새 candidate, fingerprint 변경, inventory version 변경은 자동 승격하지 않고 `pending`으로 돌아간다. 같은 inventory에서 사라진 candidate는 자동 제거한다.
+
+## Metadata schema v3
 
 `.metadata.json`의 핵심 필드:
 
-- `generator`, `generator_version`, `schema_version`
+- `generator`, `generator_version`, `schema_version`, `inventory_version`
 - `updated_at`, `run_mode`
-- `source_commit`, `source_commit_short`, `reviewed_commit`
+- `source_commit`, `reviewed_commit`
 - `primary_doc`, `pages`, `indexes`
-- `doc_sources`, `doc_hashes`, `index_hashes`, `content_hash`, `history_hash`
-- `unmapped_resolutions`
-- `coverage_version`, `coverage_resolutions`
-- `domain_inventory_version`, `domain_resolutions`
+- `route_index`, `route_dependencies`, `source_map`
+- `doc_hashes`, `index_hashes`, `content_hash`
+- `resolutions`
 
-`pages`는 홈과 concept, `indexes`는 area index다. `doc_sources`와 `doc_hashes` key는 `pages`와 정확히 같고 `index_hashes` key는 `indexes`와 정확히 같아야 한다. `source_commit`과 `reviewed_commit`은 mutable ref나 short SHA가 아닌 canonical full object ID다.
+route frontmatter와 canonical source section이 route metadata의 원본이다. 홈·area index의 generated marker와 metadata index/map/hash는 helper가 다시 만들 수 있는 projection이다. `_plan.json`은 finalize 뒤 없어야 한다. tracked `HISTORY.md`, migration state, semantic graph는 schema v3에 없다.
 
-coverage와 Spring domain candidate resolution은 metadata의 `reviewed_commit` tree에 고정한다. 본문이 설명하는 기준점은 `source_commit`이며, no-op review로 본문을 바꾸지 않아도 검토 기준은 `reviewed_commit`까지 전진할 수 있다.
+## Domain modeling 경계
 
-## 변경 이력
+project-context는 사용자 표현, 기존 canonical term, 실제 code term과 경로를 연결한다. glossary 정의를 route에 복제하지 않고 `context_path + canonical_terms`만 저장한다. 코드명이 glossary와 달라도 오류가 아니다.
 
-finalize는 문서 본문 또는 generated index가 실제로 달라진 `init`·`update`에만 `HISTORY.md` 항목을 추가한다. 항목에는 실행 시각, 이전·현재 검토 commit, 추가·수정·삭제된 문서, committed source 변경 경로를 기록한다. 경로는 항목별 최대 12개만 표시하고 나머지는 개수로 요약한다. metadata 보정과 no-op 검토에서는 생성하거나 수정하지 않는다. metadata의 `history_hash`가 generator version upgrade 전후에도 파일 존재와 내용을 묶으므로 삭제·수동 변경은 검증에서 실패한다. 이 파일은 helper 전용이므로 직접 작성하지 않는다.
+용어 의미, identity, aggregate 또는 업무 경계가 충돌하거나 새 합의가 필요할 때만 `$domain-modeling`을 사용한다. 단순히 glossary가 없다는 이유로 자동 호출하지 않는다.
