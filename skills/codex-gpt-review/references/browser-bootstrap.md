@@ -38,7 +38,7 @@ review_chat_url: "..."
 chat_origin: selected_open_tab | supplied_url | created_by_skill
 selected_model: "..."
 selected_reasoning_level: "..."
-handoff_prompt: ""
+resume_prompt: ""
 ```
 
 최초 검토 채팅을 만든 뒤에는 같은 목적의 라운드에서 새 탭이나 새 대화를 만들지 않는다. 새 대화는 독립 관점·전문 검토·컨텍스트 과대 조건에서만 만든다.
@@ -56,6 +56,6 @@ handoff_prompt: ""
 ## 실패 처리
 
 - CAPTCHA, 추가 인증, 권한 요청이 보이면 사용자 확인 없이는 진행하지 않는다.
-- 로그인 후에도 ChatGPT 대화를 만들 수 없으면 `FAILED`와 handoff prompt를 반환한다.
+- 로그인 후에도 ChatGPT 대화를 만들 수 없으면 `FAILED`와 같은 Codex 작업에서 재시도할 조건을 담은 `resume_prompt`를 반환한다. 이때 `handoff_prompt: ""`, `handoff_document: null`을 유지하고 `$handoff`를 실행하지 않는다.
 - URL·탭이 사라지면 현재 브라우저 세션에서 탭을 다시 확인한다. 다른 브라우저로 몰래 전환하지 않는다.
 - 모델·추론 수준을 확인할 수 없으면 추측하지 말고 `model_fallback` 또는 `NEEDS_USER_DECISION`으로 처리한다.

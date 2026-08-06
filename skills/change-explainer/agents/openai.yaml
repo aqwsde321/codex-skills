@@ -1,0 +1,7 @@
+interface:
+  display_name: "Change Explainer"
+  short_description: "Teach code changes through grounded walkthroughs"
+  default_prompt: "Use $change-explainer to teach me the current working-tree changes relative to HEAD."
+
+policy:
+  allow_implicit_invocation: false

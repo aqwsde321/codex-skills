@@ -1,6 +1,6 @@
 # Codex Skills
 
-자주 쓰는 workflow만 유지하는 Codex skill 모음이다. Matt Pocock 원본을 최소 포팅한 7개와 프로젝트 고유 skill을 함께 둔다.
+자주 쓰는 workflow만 유지하는 Codex skill 모음이다. Matt Pocock 원본을 최소 포팅한 9개와 프로젝트 고유 skill을 함께 둔다.
 
 ## Skills
 
@@ -12,6 +12,9 @@
 | `diagnosing-bugs` | `진단` | 재현 가능한 red-capable feedback loop부터 버그 원인을 좁힌다. |
 | `tdd` | `TDD` | 합의한 seam에서 한 테스트와 한 구현의 vertical slice를 반복한다. |
 | `code-review` | `코드리뷰` | fixed point부터 `HEAD`와 현재 작업트리까지 Standards와 Spec을 병렬 리뷰한다. |
+| `change-explainer` | `변경이해` | 명시한 비교 범위의 변경을 실행 흐름과 코드 근거 순서로 가르친다. |
+| `teach` | `학습 워크스페이스` | mission과 학습 기록을 유지하며 출처 기반 HTML lesson과 micro-world를 만든다. |
+| `handoff` | `대화 인계` | 현재 대화를 중복·비밀 없이 압축해 다음 에이전트용 임시 문서로 만든다. |
 | `feature-flow-review` | `기능플로우리뷰` | 다단계 기능의 분기, 상태 전이, 외부 연동을 정리한다. |
 | `api-design-review` | `API리뷰` | 확정된 플로우를 API 엔드포인트와 edge case로 정리한다. |
 | `project-context` | `프로젝트 컨텍스트 세팅` | source-grounded 프로젝트 문서와 compact 변경 이력을 생성·갱신·검증한다. |
@@ -30,7 +33,11 @@
 - `tdd`
 - `code-review`
 
-`wayfinder`와 `domain-modeling`은 `mattpocock/skills@260225724133c4a204489599f04642aa089259a0`를 기준으로 한다. Wayfinder의 map, decision ticket, fog, frontier, claim 구조는 유지하고 tracker는 local Markdown으로 제한한다. 미설치 research 의존성은 Codex sub-agent로 치환한다.
+`wayfinder`, `domain-modeling`, `handoff`, `teach`는 `mattpocock/skills@260225724133c4a204489599f04642aa089259a0`를 기준으로 한다. Wayfinder의 map, decision ticket, fog, frontier, claim 구조는 유지하고 tracker는 local Markdown으로 제한한다. 미설치 research 의존성은 Codex sub-agent로 치환한다. `handoff`는 OS 임시 문서라는 원본 경계를 유지하고, `teach`는 source-grounded 장기 학습 workspace와 lesson·reference·learning-record 구조를 유지한다.
+
+`teach`의 변경 기반 학습은 `$change-explainer`를 증거 계층으로 사용한다. `codex-gpt-review`는 실제로 다른 에이전트나 세션에 넘길 때만 `$handoff`를 사용한다.
+
+원본 MIT 고지는 [`LICENSES/mattpocock-skills-MIT.txt`](LICENSES/mattpocock-skills-MIT.txt)에 있다.
 
 원본의 두 축 구조는 유지하고 Codex tool, 호출 문법, 로컬 context 경로, WIP 범위 누락만 최소 수정한다. 한국어 별칭은 instruction 파일에서만 관리한다.
 
@@ -46,6 +53,8 @@
 codex-skills/
 ├── AGENTS.md
 ├── README.md
+├── LICENSES/
+│   └── mattpocock-skills-MIT.txt
 ├── docs/
 │   └── solutions/
 │       └── README.md
@@ -58,6 +67,7 @@ codex-skills/
 │   └── skill-shortcuts.md
 └── skills/
     ├── api-design-review/
+    ├── change-explainer/
     ├── code-review/
     ├── diagnosing-bugs/
     │   └── scripts/
@@ -66,10 +76,12 @@ codex-skills/
     ├── feature-flow-review/
     ├── grill-me/
     ├── grilling/
+    ├── handoff/
     ├── project-context/
     │   └── scripts/
     ├── skill-quality-review/
     ├── solution-capture/
+    ├── teach/
     ├── wayfinder/
     └── tdd/
         ├── mocking.md
@@ -112,6 +124,9 @@ $wayfinder
 진단
 TDD
 코드리뷰 main
+$change-explainer main
+$teach "이 변경을 운영 전에 설명할 수 있게 학습"
+$handoff "다음 세션에서 테스트 실패부터 계속"
 기능플로우리뷰
 API리뷰
 프로젝트 컨텍스트 세팅
@@ -122,6 +137,10 @@ $skill-quality-review skills/
 ```
 
 `코드리뷰`에는 `main`, `HEAD~1`, tag 같은 fixed point를 준다. 없으면 skill이 질문한다.
+
+`$teach`는 한 번의 설명이 아니라 여러 세션에 걸친 학습 workspace를 만든다. commit·branch·diff를 배우는 경우 `$change-explainer`가 먼저 비교 범위와 근거를 고정한다.
+
+`$handoff`는 portable 임시 문서를 만들 뿐 Codex task 자체를 생성·이동·인계하지 않는다.
 
 `$skill-quality-review`는 대상이 없으면 현재 Codex 세션의 활성 skill 전체를 감사한다. skill 하나를 주면 개별 심층검사, 디렉터리를 주면 해당 suite 감사를 수행한다.
 

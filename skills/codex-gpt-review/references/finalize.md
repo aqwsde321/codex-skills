@@ -19,8 +19,19 @@ rejected_findings: []
 remaining_risks: []
 verification: []
 recommended_chat_title: "YYYY-MM-DD | 작업내용 | 상태"
+resume_prompt: ""
 handoff_prompt: ""
+handoff_document: null
 ```
+
+상태 조합은 고정한다.
+
+- `SUCCESS` → `DONE`
+- `PARTIAL` → `DONE`
+- `NEEDS_USER_DECISION` → `NEEDS_USER_DECISION`
+- `FAILED` → `BLOCKED`
+
+인계 문서 생성 여부는 검토 결과의 `status`나 `state`를 바꾸지 않는다.
 
 ## 결과 보고
 
@@ -35,6 +46,8 @@ handoff_prompt: ""
 - 기존 대화를 사용했다면 `conversation_summary`
 - 실제 선택된 모델과 추론 수준
 - 추천 채팅명
+- 같은 작업에서 복구 절차가 필요하면 `resume_prompt`
+- 실제 외부 인계를 만들었다면 `handoff_document`
 
 ## 채팅명
 
@@ -62,14 +75,16 @@ YYYY-MM-DD | 작업내용 | NEEDS_USER_DECISION
 
 ## 새 검토 인계
 
-독립 검토가 필요하지만 새 채팅을 만들 수 없으면 다음 정보를 포함한 `handoff_prompt`를 반환한다.
+사용자가 `$handoff`나 portable Markdown 인계 문서를 명시적으로 요청했거나, 검토를 현재 Codex 작업 밖의 새 에이전트·세션에서 계속하기 위한 portable 문서가 실제로 필요할 때만 sibling [`handoff`](../../handoff/SKILL.md)를 실행한다. Native Codex task 생성·이동·인계 요청은 native task 기능으로 처리하며, portable 문서도 별도로 요청하지 않은 한 이 스킬을 실행하지 않는다. 단순 `SUCCESS`, `PARTIAL`, `FAILED`, 로그인 대기, 같은 작업의 다음 라운드, 새 ChatGPT 검토 채팅 생성은 인계 조건이 아니다.
 
-```text
-작업 목표
-확정된 요구사항
-현재 artifact 또는 diff
-이전 라운드의 수용·거부·미해결 finding
-검증 결과
-이번 검토자의 역할
-완료 기준
-```
+`handoff`에는 다음 세션의 검토 초점을 전달한다. 인계 문서는 기존 artifact나 diff를 복제하지 않고 참조하며 다음을 보존해야 한다.
+
+- 작업 목표와 완료 기준
+- 확정된 요구사항
+- 현재 artifact 또는 diff 참조
+- 이전 라운드의 각 `finding_id`, 판정, claim, 근거 참조나 locator
+- 미해결 finding마다 다음에 실행할 `next_check`
+- 검증 결과와 남은 위험
+- `review_chat_url`과 다음 검토자의 역할
+
+생성된 임시 Markdown 절대 경로를 `handoff_document`에 넣고, 수신자가 그 문서를 먼저 읽도록 하는 한 줄만 `handoff_prompt`에 넣는다. 인계를 만들지 않았으면 `handoff_document: null`, `handoff_prompt: ""`를 유지한다.
