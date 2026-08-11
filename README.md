@@ -139,7 +139,7 @@ $skill-quality-review skills/tdd
 $skill-quality-review skills/
 ```
 
-`$exploration-trace`는 `light`가 기본이다. 전체 감사는 `deep`, 실시간 기록은 `live`, 탐색 문서 저장은 `save`를 함께 호출한다.
+`$exploration-trace`는 원래 질문의 실제 탐색을 기록하고, 응답에 시간순 추적과 Mermaid 그래프를 포함한다. 문서 저장은 별도로 요청한다.
 
 `코드리뷰`에는 `main`, `HEAD~1`, tag 같은 fixed point를 준다. 없으면 skill이 질문한다.
 
