@@ -139,6 +139,8 @@ $skill-quality-review skills/tdd
 $skill-quality-review skills/
 ```
 
+`$exploration-trace`는 `light`가 기본이다. 전체 감사는 `deep`, 실시간 기록은 `live`, 탐색 문서 저장은 `save`를 함께 호출한다.
+
 `코드리뷰`에는 `main`, `HEAD~1`, tag 같은 fixed point를 준다. 없으면 skill이 질문한다.
 
 `$teach`는 한 번의 설명이 아니라 여러 세션에 걸친 학습 workspace를 만든다. commit·branch·diff를 배우는 경우 `$change-explainer`가 먼저 비교 범위와 근거를 고정한다.
