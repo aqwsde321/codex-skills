@@ -1,0 +1,7 @@
+interface:
+  display_name: "Exploration Trace"
+  short_description: "Track files, line ranges, and evidence"
+  default_prompt: "Use $exploration-trace to show the files, line ranges, and evidence used while answering my project question."
+
+policy:
+  allow_implicit_invocation: false
