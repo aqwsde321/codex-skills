@@ -13,6 +13,7 @@
 | `tdd` | `TDD` | 합의한 seam에서 한 테스트와 한 구현의 vertical slice를 반복한다. |
 | `code-review` | `코드리뷰` | fixed point부터 `HEAD`와 현재 작업트리까지 Standards와 Spec을 병렬 리뷰한다. |
 | `change-explainer` | `변경이해` | 명시한 비교 범위의 변경을 실행 흐름과 코드 근거 순서로 가르친다. |
+| `exploration-trace` | `$exploration-trace` | 프로젝트 탐색의 검색·읽기 순서와 파일 근거를 기록한다. |
 | `teach` | `학습 워크스페이스` | mission과 학습 기록을 유지하며 출처 기반 HTML lesson과 micro-world를 만든다. |
 | `handoff` | `대화 인계` | 현재 대화를 중복·비밀 없이 압축해 다음 에이전트용 임시 문서로 만든다. |
 | `feature-flow-review` | `기능플로우리뷰` | 다단계 기능의 분기, 상태 전이, 외부 연동을 정리한다. |
@@ -68,6 +69,7 @@ codex-skills/
 └── skills/
     ├── api-design-review/
     ├── change-explainer/
+    ├── exploration-trace/
     ├── code-review/
     ├── diagnosing-bugs/
     │   └── scripts/
@@ -127,6 +129,7 @@ $wayfinder
 TDD
 코드리뷰 main
 $change-explainer main
+$exploration-trace 로그인 흐름을 파일·줄 범위와 함께 분석
 $teach "이 변경을 운영 전에 설명할 수 있게 학습"
 $handoff "다음 세션에서 테스트 실패부터 계속"
 기능플로우리뷰
@@ -137,6 +140,8 @@ $skill-quality-review
 $skill-quality-review skills/tdd
 $skill-quality-review skills/
 ```
+
+`$exploration-trace`는 원래 질문의 실제 탐색을 기록하고, 응답에 시간순 추적과 Mermaid 그래프를 포함한다. 문서 저장은 별도로 요청한다.
 
 `코드리뷰`에는 `main`, `HEAD~1`, tag 같은 fixed point를 준다. 없으면 skill이 질문한다.
 
