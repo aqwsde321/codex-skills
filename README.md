@@ -104,12 +104,14 @@ done
 ```
 
 ```bash
-mkdir -p ~/.codex/skills ~/.codex/instructions
-cp -R skills/* ~/.codex/skills/
+mkdir -p ~/.agents/skills ~/.codex/instructions
+cp -R skills/* ~/.agents/skills/
 cp instructions/codegraph.md ~/.codex/instructions/
 cp instructions/git.md ~/.codex/instructions/
 cp instructions/skill-shortcuts.md ~/.codex/instructions/
 ```
+
+개인 skill은 `~/.agents/skills`에 설치한다. `~/.codex/skills/.system`은 Codex 관리 영역이므로 수정하지 않는다.
 
 다음 Codex task부터 새 skill 목록이 반영된다.
 

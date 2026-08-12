@@ -44,8 +44,7 @@ class AuditStats:
     pending_skill_calls: dict = field(default_factory=dict)
 
 
-def discover_personal_skills(codex_home):
-    skills_dir = codex_home / "skills"
+def discover_personal_skills(skills_dir):
     if not skills_dir.is_dir():
         return {}
     return {
@@ -225,6 +224,10 @@ def personal_skill_names(text, personal_skills):
     for name, path in personal_skills.items():
         variants = (
             str(path),
+            f".agents/skills/{name}/SKILL.md",
+            f"~/.agents/skills/{name}/SKILL.md",
+            f"$HOME/.agents/skills/{name}/SKILL.md",
+            f"${{HOME}}/.agents/skills/{name}/SKILL.md",
             f".codex/skills/{name}/SKILL.md",
             f"~/.codex/skills/{name}/SKILL.md",
             f"$HOME/.codex/skills/{name}/SKILL.md",
@@ -373,8 +376,8 @@ def scan_session(path, stats, personal_skills, start, end):
             record_mcp_call(item, stats, session_id, start, end)
 
 
-def audit(codex_home, start, end):
-    personal_skills = discover_personal_skills(codex_home)
+def audit(codex_home, start, end, personal_skills_dir):
+    personal_skills = discover_personal_skills(personal_skills_dir)
     stats = AuditStats()
     for path in collect_session_files(codex_home, start, end):
         scan_session(path, stats, personal_skills, start, end)
@@ -460,7 +463,9 @@ def main():
     codex_home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser()
     end = date.today()
     start = end - timedelta(days=args.days - 1)
-    stats, personal_skills = audit(codex_home, start, end)
+    stats, personal_skills = audit(
+        codex_home, start, end, Path.home() / ".agents" / "skills"
+    )
     print(format_report(stats, personal_skills, start, end))
 
 

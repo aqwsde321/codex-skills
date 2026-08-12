@@ -12,8 +12,9 @@ class SessionUsageAuditTest(unittest.TestCase):
     def setUp(self):
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.codex_home = Path(self.temporary_directory.name) / ".codex"
+        self.personal_skills_dir = Path(self.temporary_directory.name) / ".agents" / "skills"
         for name in ("tdd", "code-review", "unused-skill"):
-            skill_dir = self.codex_home / "skills" / name
+            skill_dir = self.personal_skills_dir / name
             skill_dir.mkdir(parents=True, exist_ok=True)
             (skill_dir / "SKILL.md").write_text(f"# {name}\n", encoding="utf-8")
         system_skill = self.codex_home / "skills" / ".system" / "openai-docs"
@@ -56,8 +57,8 @@ class SessionUsageAuditTest(unittest.TestCase):
 
     def test_collects_completed_skill_and_mcp_usage_without_catalog_noise(self):
         current = date(2026, 7, 18)
-        tdd_path = self.codex_home / "skills" / "tdd" / "SKILL.md"
-        code_review_path = self.codex_home / "skills" / "code-review" / "SKILL.md"
+        tdd_path = self.personal_skills_dir / "tdd" / "SKILL.md"
+        code_review_path = self.personal_skills_dir / "code-review" / "SKILL.md"
         root_items = [
             self.session_meta(),
             {
@@ -144,7 +145,7 @@ class SessionUsageAuditTest(unittest.TestCase):
                     "name": "exec_command",
                     "call_id": "home-skill",
                     "arguments": json.dumps(
-                        {"cmd": "cat $HOME/.codex/skills/unused-skill/SKILL.md"}
+                        {"cmd": "cat $HOME/.agents/skills/unused-skill/SKILL.md"}
                     ),
                 },
             },
@@ -178,7 +179,9 @@ class SessionUsageAuditTest(unittest.TestCase):
         ]
         self.write_session(current, "root", root_items)
 
-        stats, personal = session_usage_audit.audit(self.codex_home, current, current)
+        stats, personal = session_usage_audit.audit(
+            self.codex_home, current, current, self.personal_skills_dir
+        )
 
         self.assertEqual(set(personal), {"tdd", "code-review", "unused-skill"})
         self.assertEqual(stats.explicit_references, {"tdd": 1})
@@ -196,7 +199,7 @@ class SessionUsageAuditTest(unittest.TestCase):
 
     def test_deduplicates_forked_events_and_excludes_subagent_user_messages(self):
         current = date(2026, 7, 18)
-        tdd_path = self.codex_home / "skills" / "tdd" / "SKILL.md"
+        tdd_path = self.personal_skills_dir / "tdd" / "SKILL.md"
         shared = [
             {
                 "type": "response_item",
@@ -233,7 +236,9 @@ class SessionUsageAuditTest(unittest.TestCase):
         self.write_session(current, "root", [self.session_meta(), root_user, *shared])
         self.write_session(current, "subagent", [self.session_meta(True), root_user, *shared])
 
-        stats, _ = session_usage_audit.audit(self.codex_home, current, current)
+        stats, _ = session_usage_audit.audit(
+            self.codex_home, current, current, self.personal_skills_dir
+        )
 
         self.assertEqual(stats.session_files, 2)
         self.assertEqual(stats.subagent_files, 1)
@@ -268,7 +273,9 @@ class SessionUsageAuditTest(unittest.TestCase):
         os.utime(old_path, (recent_mtime, recent_mtime))
         os.utime(resumed_path, (recent_mtime, recent_mtime))
 
-        stats, _ = session_usage_audit.audit(self.codex_home, current, current)
+        stats, _ = session_usage_audit.audit(
+            self.codex_home, current, current, self.personal_skills_dir
+        )
 
         self.assertEqual(stats.session_files, 4)
         self.assertEqual(stats.mcp_counts[("graph", "search")], {"unknown": 3})
