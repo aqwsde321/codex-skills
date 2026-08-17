@@ -1,0 +1,7 @@
+interface:
+  display_name: "Port Processes"
+  short_description: "Explain local ports and safely stop requested processes"
+  default_prompt: "Use $port-processes to inspect listening ports and stop a specifically requested local process."
+
+policy:
+  allow_implicit_invocation: false

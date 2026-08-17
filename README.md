@@ -19,6 +19,7 @@
 | `feature-flow-review` | `기능플로우리뷰` | 다단계 기능의 분기, 상태 전이, 외부 연동을 정리한다. |
 | `api-design-review` | `API리뷰` | 확정된 플로우를 API 엔드포인트와 edge case로 정리한다. |
 | `project-context` | `프로젝트 컨텍스트 세팅` | source-grounded 프로젝트 문서와 compact 변경 이력을 생성·갱신·검증한다. |
+| `port-processes` | `$port-processes` | 로컬 TCP 포트와 프로세스를 조회하고 명시 요청 시 개발 서버를 종료한다. |
 | `solution-capture` | `해결기록` | 확인된 해결 지식을 `docs/solutions/`에 기록한다. |
 | `skill-quality-review` | `스킬검증` | 현재 활성 skill 전체를 감사하고 위험하거나 지정한 skill을 심층 검증한다. |
 
@@ -81,6 +82,8 @@ codex-skills/
     ├── handoff/
     ├── project-context/
     │   └── scripts/
+    ├── port-processes/
+    │   └── scripts/
     ├── skill-quality-review/
     ├── solution-capture/
     ├── teach/
@@ -135,6 +138,7 @@ $handoff "다음 세션에서 테스트 실패부터 계속"
 기능플로우리뷰
 API리뷰
 프로젝트 컨텍스트 세팅
+$port-processes
 $solution-capture
 $skill-quality-review
 $skill-quality-review skills/tdd
