@@ -1,36 +1,50 @@
 ---
 name: tdd
-description: Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions "red-green-refactor", or wants integration tests.
+description: Test-driven development. Use only when explicitly invoked as $tdd and the user wants to build features or fix bugs test-first, mentions "red-green-refactor", or wants integration tests.
 ---
 
 # Test-Driven Development
 
-TDD is the red → green loop. This skill is the reference that makes that loop produce tests worth keeping: what a good test is, where tests go, the anti-patterns, and the rules of the loop. Every section applies on every cycle — consult them before and during the loop, not after.
+기능 개발과 버그 수정을 실패 확인 → 최소 구현 → 통과 → 필요한 작은 리팩터링과 재검증으로 진행한다. 문구·스타일·문서만 바꾸는 작업에는 불필요한 테스트를 추가하지 않는다.
 
-When exploring the codebase, read `docs/project-context.md` (if it exists) and follow its links as needed so test names and interface vocabulary match the project's domain language, and respect ADRs in the area you're touching.
+코드 탐색은 저장소 지침을 따른다. `docs/project-context.md`가 있으면 해당 라우팅과 관련 ADR을 확인하고, 테스트 이름과 인터페이스 용어를 프로젝트의 도메인 언어에 맞춘다.
 
-## What a good test is
+## 테스트 품질
 
-Tests verify behavior through public interfaces, not implementation details. Code can change entirely; tests shouldn't. A good test reads like a specification — "user can checkout with valid cart" tells you exactly what capability exists — and survives refactors because it doesn't care about internal structure.
+공개 인터페이스로 입력을 주고 반환값·오류·조회 가능한 상태·외부 효과를 검증한다. 내부 구조만 바뀌면 통과하고, 요구 동작이 깨지면 실패해야 한다. 테스트 이름은 보장하는 동작을 설명한다.
 
-See [tests.md](tests.md) for examples and [mocking.md](mocking.md) for mocking guidelines.
+예시는 [tests.md](tests.md), 시스템 경계의 모킹 기준은 [mocking.md](mocking.md)를 따른다.
 
-## Seams — where tests go
+## 테스트 경계 선택
 
-A **seam** is the public boundary you test at: the interface where you observe behavior without reaching inside. Tests live at seams, never against internals.
+테스트 경계(seam)는 입력을 실행하고 요구 동작을 관찰하는 공개 인터페이스다. 기존 테스트 관례와 요구사항으로 경계가 명확하면 선택한 경계와 보장할 동작을 설명하고 진행한다. 사용자가 지정하거나 이미 합의한 경계는 다시 묻지 않는다.
 
-**Test only at pre-agreed seams.** Before writing any test, write down the seams under test and confirm them with the user. No test is written at an unconfirmed seam. You can't test everything — agreeing the seams up front is how testing effort lands on the critical paths and complex logic instead of every edge case.
+보장할 동작이 미정이거나 경계 선택에 따라 제품 계약이 달라지면 해당 결정을 사용자에게 묻는다. 내부 helper나 중간 상태를 검사하는 것으로 요구 동작 검증을 대신하지 않는다. 영속화·외부 요청·중복 실행 방지 자체가 계약이면 테스트 DB나 시스템 경계의 기록으로 그 효과를 확인할 수 있다.
 
-Ask: "What's the public interface, and which seams should we test?"
+## 피해야 할 테스트
 
-## Anti-patterns
+- **구현 결합:** 내부 협력 객체의 호출 순서나 private 메서드를 검증해 동작이 같은 리팩터링에도 실패한다. 외부 효과의 횟수·순서가 요구 계약인 경우와 구분한다.
+- **동어반복:** 구현과 같은 계산으로 기대값을 만들거나 테스트가 만든 값만 다시 확인한다. 기대값은 요구사항·독립적으로 계산한 예시·알려진 값에서 정한다.
+- **수평 분할:** 테스트를 모두 작성한 뒤 구현을 몰아서 진행한다. 테스트 하나 → 최소 구현 → 실행을 반복하고 다음 테스트는 앞선 결과를 바탕으로 선택한다.
 
-- **Implementation-coupled** — mocks internal collaborators, tests private methods, or verifies through a side channel (querying the database instead of using the interface). The tell: the test breaks when you refactor but behavior hasn't changed.
-- **Tautological** — the assertion recomputes the expected value the way the code does (`expect(add(a, b)).toBe(a + b)`, a snapshot derived by hand the same way, a constant asserted equal to itself), so it passes by construction and can never disagree with the code. Expected values must come from an independent source of truth — a known-good literal, a worked example, the spec.
-- **Horizontal slicing** — writing all tests first, then all implementation. Bulk tests verify _imagined_ behavior: you test the _shape_ of things rather than user-facing behavior, the tests go insensitive to real changes, and you commit to test structure before understanding the implementation. Work in **vertical slices** instead — one test → one implementation → repeat, each test a **tracer bullet** that responds to what the last cycle taught you.
+## 실행 루프
 
-## Rules of the loop
+1. 요구 동작 하나와 이를 관찰할 경계를 선택하고 집중된 테스트를 작성한다.
+2. 구현을 바꾸기 전에 테스트를 실행해 의도한 동작 부재나 버그 때문에 실패하는지 확인한다. 이미 통과하면 기존 동작과 테스트를 재확인하고, 설정·의존성 오류로 실패하면 실행 환경을 먼저 바로잡는다. 무관한 실패를 Red 증거로 사용하지 않는다.
+3. 테스트를 통과시키는 최소 구현을 추가하고 같은 테스트를 다시 실행한다. 다음 테스트를 예상한 기능이나 추상화는 추가하지 않는다.
+4. Green 이후 필요하면 작은 리팩터링을 수행하고 관련 테스트를 다시 실행한다. 큰 구조 변경은 별도 작업으로 분리한다. 리뷰 스킬은 리팩터링 실행을 대신하지 않는다.
+5. 다음 동작에 대해 반복하고, 완료 전에 영향 범위의 기존 테스트와 필요한 정적 검사·빌드를 실행한다. 버그 수정은 회귀 테스트가 원래 증상을 포착하는지도 확인한다.
 
-- **Red before green.** Write the failing test first, then only enough code to pass it. Don't anticipate future tests or add speculative features.
-- **One slice at a time.** One seam, one test, one minimal implementation per cycle.
-- **Refactoring is not part of the loop.** It belongs to the review stage (see the `code-review` skill), not the red → green implementation cycle.
+## 검증 제약
+
+테스트가 어렵거나 비싸다는 이유만으로 TDD를 생략하지 않는다. 기존 테스트 환경과 실제 동작을 검증할 수 있는 경계를 먼저 조사한다. 실행 경로를 확보하지 못하면 막힌 원인과 필요한 조건을 보고하고, 실패 확인 없이 구현이 검증됐다고 선언하지 않는다. 사용자가 검증 방식을 변경했다면 그 범위 안에서 진행한다.
+
+테스트를 통과시키려고 잘못된 구현에 기대값을 맞추거나 기존 검증을 약화하지 않는다. 요구 동작 변경으로 assertion을 바꾸는 경우 변경 근거를 설명한다. 비결정적인 테스트는 시간·난수·공유 상태를 통제하고 남은 재현 한계를 보고한다. 브라우저·앱 직접 조작과 일회성 조작 스크립트는 해당 작업에서 허용된 경우에만 사용한다.
+
+## 완료 보고
+
+구현과 관련 자동 검사 결과를 보고하고 종료한다. 설계·코드 리뷰 단계로 자동 전환하지 않는다.
+
+- 실패를 확인한 테스트·실행 명령과 의도한 실패 내용
+- 수정 후 같은 테스트의 통과 결과와 관련 자동 검증 결과
+- 실행하지 못한 검증과 남은 한계. 실패 전 증거가 없으면 그 이유를 명시한다.

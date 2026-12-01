@@ -1,23 +1,22 @@
 # Codex Skills
 
-자주 쓰는 workflow만 유지하는 Codex skill 모음이다. Matt Pocock 원본을 최소 포팅한 9개와 프로젝트 고유 skill을 함께 둔다.
+자주 쓰는 workflow만 유지하는 Codex skill 모음이다. Matt Pocock 기반 skill과 프로젝트 고유 skill을 함께 두고, 검증에는 pstack의 증거 확인 방식을 선택적으로 적용한다.
 
 ## Skills
 
 | Skill | 한국어 호출어 | 용도 |
 | --- | --- | --- |
-| `grill-me` + `grilling` | `설계리뷰` | 계획의 미확정 결정을 한 질문씩 검증한다. |
+| `design` | `설계`, `설계리뷰` | 요구사항·계획을 확정하고 필요한 플로우·API 참조만 읽는다. |
+| `grill-me` + `grilling` | `아이디어 검토` | 계획의 미확정 결정을 한 질문씩 검증한다. |
 | `domain-modeling` | `도메인모델링`, `도메인 용어집` | 확정된 프로젝트 고유 용어와 드문 아키텍처 결정을 기록한다. |
 | `wayfinder` | `웨이파인더` | 한 task에 담기지 않는 프로젝트를 결정 지도와 티켓으로 탐색한다. |
 | `diagnosing-bugs` | `진단` | 재현 가능한 red-capable feedback loop부터 버그 원인을 좁힌다. |
-| `tdd` | `TDD` | 합의한 seam에서 한 테스트와 한 구현의 vertical slice를 반복한다. |
-| `code-review` | `코드리뷰` | fixed point부터 `HEAD`와 현재 작업트리까지 Standards와 Spec을 병렬 리뷰한다. |
+| `tdd` | `TDD` | 동작 하나씩 실패 확인·최소 구현·작은 리팩터링과 재검증을 반복한다. |
+| `code-review` | `코드리뷰` | 지정 범위의 Standards·Spec을 리뷰하고 필요한 자동 검증과 한계를 보고한다. |
 | `change-explainer` | `변경이해` | 명시한 비교 범위의 변경을 실행 흐름과 코드 근거 순서로 가르친다. |
 | `exploration-trace` | `$exploration-trace` | 프로젝트 탐색의 검색·읽기 순서와 파일 근거를 기록한다. |
 | `teach` | `학습 워크스페이스` | mission과 학습 기록을 유지하며 출처 기반 HTML lesson과 micro-world를 만든다. |
 | `handoff` | `대화 인계` | 현재 대화를 중복·비밀 없이 압축해 다음 에이전트용 임시 문서로 만든다. |
-| `feature-flow-review` | `기능플로우리뷰` | 다단계 기능의 분기, 상태 전이, 외부 연동을 정리한다. |
-| `api-design-review` | `API리뷰` | 확정된 플로우를 API 엔드포인트와 edge case로 정리한다. |
 | `project-context` | `프로젝트 컨텍스트 세팅` | source-grounded 프로젝트 문서와 compact 변경 이력을 생성·갱신·검증한다. |
 | `port-processes` | `$port-processes` | 로컬 TCP 포트와 프로세스를 조회하고 명시 요청 시 개발 서버를 종료한다. |
 | `solution-capture` | `해결기록` | 확인된 해결 지식을 `docs/solutions/`에 기록한다. |
@@ -25,9 +24,11 @@
 
 번호 호출어는 사용하지 않는다. 전체 별칭과 라우팅은 `instructions/skill-shortcuts.md`에 있다.
 
+설계 `$design`, 구현 `$tdd`, 검증 `$code-review`는 각각 명시 호출한다. 단계 간 자동 전환은 하지 않는다. `feature-flow-review`와 `api-design-review`의 핵심 점검은 `design/references/`로 통합했다. 학습용 `change-explainer`·`teach`는 유지한다.
+
 ## Upstream Scope
 
-아래 5개 디렉터리는 `mattpocock/skills@9603c1cc8118d08bc1b3bf34cf714f62178dea3b`를 기준으로 한 Codex 포팅본이다.
+아래 5개 디렉터리의 최초 포팅 기준은 `mattpocock/skills@9603c1cc8118d08bc1b3bf34cf714f62178dea3b`다.
 
 - `grill-me`
 - `grilling`
@@ -41,11 +42,13 @@
 
 원본 MIT 고지는 [`LICENSES/mattpocock-skills-MIT.txt`](LICENSES/mattpocock-skills-MIT.txt)에 있다.
 
-원본의 두 축 구조는 유지하고 Codex tool, 호출 문법, 로컬 context 경로, WIP 범위 누락만 최소 수정한다. 한국어 별칭은 instruction 파일에서만 관리한다.
+2026-12-01 정리에서는 Matt `fe3b143d813e0d9f0b22531e4e4c5f239745d643`의 질문·명세 분리 방식을 참고해 `design`을 추가했다. `tdd`는 테스트 경계 선택·실패 증거·작은 리팩터링을 로컬 규칙으로 보강했다. `code-review`는 기존 두 축과 WIP 범위를 유지하며 실행 검증·리포트를 추가했다. 최신 원본 전체를 교체한 것은 아니다.
+
+`code-review/references/verification.md`는 [pstack](https://github.com/cursor/plugins/tree/43fc4fd50d73f4f32cca95cf8563a4c7b24b80c9/pstack)의 영향 범위·성능 측정·실행 증거 검증 방식을 참고한다. MIT 고지는 [pstack-MIT.txt](LICENSES/pstack-MIT.txt)에 보존한다. 한국어 별칭은 instruction 파일에서 관리한다.
 
 `diagnosing-bugs`의 JPA·transaction 재현 규칙은 운영 장애 오진을 막기 위한 로컬 확장이다.
 
-`code-review`는 보고 전용 skill이다. 자동 수정, 테스트, 커밋, 반복 옵션은 일반 요청으로 별도 수행한다.
+`code-review`는 필요한 자동 검증을 실행하고 결과를 보고한다. source·테스트 수정과 커밋은 별도 요청으로 수행한다. 직접 UI 조작·시각 검증은 해당 작업의 명시 요청이 있을 때만 수행한다.
 
 `code-review`는 사용 가능한 repository connector나 CLI로 이슈를 조회한다. 조회 수단이나 spec이 없으면 사용자에게 spec 위치를 묻는다.
 
@@ -56,7 +59,8 @@ codex-skills/
 ├── AGENTS.md
 ├── README.md
 ├── LICENSES/
-│   └── mattpocock-skills-MIT.txt
+│   ├── mattpocock-skills-MIT.txt
+│   └── pstack-MIT.txt
 ├── docs/
 │   └── solutions/
 │       └── README.md
@@ -68,7 +72,6 @@ codex-skills/
 │   ├── git.md
 │   └── skill-shortcuts.md
 └── skills/
-    ├── api-design-review/
     ├── change-explainer/
     ├── exploration-trace/
     ├── code-review/
@@ -76,7 +79,8 @@ codex-skills/
     │   └── scripts/
     │       └── hitl-loop.template.sh
     ├── domain-modeling/
-    ├── feature-flow-review/
+    ├── design/
+    │   └── references/
     ├── grill-me/
     ├── grilling/
     ├── handoff/
@@ -97,11 +101,11 @@ codex-skills/
 
 ## Installation
 
-기존 설치를 교체한다면 옛 디렉터리를 먼저 빈 백업 경로로 이동한다.
+기존 설치를 교체한다면 옛 디렉터리를 먼저 빈 백업 경로로 이동한다. 아래 예시는 `~/.codex/skills`용이다. `~/.agents/skills`에 설치했다면 그 경로에서도 통합된 `feature-flow-review`·`api-design-review`를 백업 이동한다. 단순 덮어쓰기는 폐기된 스킬을 제거하지 않는다.
 
 ```bash
 retired=$(mktemp -d /tmp/codex-skills-retired.XXXXXX)
-for name in plan-grill diagnose tdd zoom-out review-fix-test; do
+for name in plan-grill diagnose tdd zoom-out review-fix-test feature-flow-review api-design-review; do
   if [ -d ~/.codex/skills/"$name" ]; then
     mv ~/.codex/skills/"$name" "$retired"/
   fi
@@ -125,18 +129,17 @@ cp instructions/skill-shortcuts.md ~/.codex/instructions/
 ## Usage
 
 ```text
+$design "승인 기능의 상태·권한과 API 계약 설계"
+$tdd "확정한 승인 동작 구현"
+$code-review main
 $grill-me
 $domain-modeling
 $wayfinder
 진단
-TDD
-코드리뷰 main
 $change-explainer main
 $exploration-trace 로그인 흐름을 파일·줄 범위와 함께 분석
 $teach "이 변경을 운영 전에 설명할 수 있게 학습"
 $handoff "다음 세션에서 테스트 실패부터 계속"
-기능플로우리뷰
-API리뷰
 프로젝트 컨텍스트 세팅
 $port-processes
 $solution-capture
@@ -147,7 +150,7 @@ $skill-quality-review skills/
 
 `$exploration-trace`는 원래 질문의 실제 탐색을 기록하고, 응답에 시간순 추적과 Mermaid 그래프를 포함한다. 문서 저장은 별도로 요청한다.
 
-`코드리뷰`에는 `main`, `HEAD~1`, tag 같은 fixed point를 준다. 없으면 skill이 질문한다.
+`$code-review`에는 `main`, `HEAD~1`, tag 같은 fixed point를 준다. 없으면 skill이 질문한다.
 
 `$teach`는 한 번의 설명이 아니라 여러 세션에 걸친 학습 workspace를 만든다. commit·branch·diff를 배우는 경우 `$change-explainer`가 먼저 비교 범위와 근거를 고정한다.
 
@@ -199,7 +202,7 @@ Turn: 7,000 tok; ctx 9.93%; acct left 5h 96%, 7d 99%
 
 ## Development
 
-- upstream skill 갱신은 commit SHA를 먼저 바꾸고 원본 디렉터리를 교체한 뒤 최소 Codex 포팅을 다시 적용한다.
+- upstream 갱신은 pinned commit과 로컬 확장을 비교한 뒤 필요한 변경만 반영한다. 기준 SHA는 실제 반영 범위를 기록하며, 로컬 보강을 원본 전체로 덮어쓰지 않는다.
 - upstream 기반 skill 내부에는 한국어 호출어를 추가하지 않는다.
 - 로컬 skill은 `skills/<skill-name>/` 아래에 둔다.
 - 단축어는 `instructions/skill-shortcuts.md`에서만 관리한다.

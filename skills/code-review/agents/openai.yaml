@@ -1,3 +1,5 @@
 interface:
   display_name: "Code Review"
-  short_description: "Review a diff on standards and spec"
+  short_description: "Review changes with evidence and verification limits"
+policy:
+  allow_implicit_invocation: false

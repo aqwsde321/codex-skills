@@ -1,89 +1,36 @@
 ---
 name: code-review
-description: Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes — Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/PRD asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to "review since X".
+description: Review a user-specified change scope for coding standards, requirements, and relevant executable evidence. Use only when explicitly invoked as $code-review with a base or current-changes scope. Reports findings, verification results, and limits without applying fixes.
 ---
 
-Two-axis review of changes from a fixed point the user supplies through `HEAD`, including current worktree changes when present:
+# 코드 리뷰와 검증
 
-- **Standards** — does the code conform to this repo's documented coding standards?
-- **Spec** — does the code faithfully implement the originating issue / PRD / spec?
+Standards(저장소 규칙)와 Spec(요구사항)을 구분해 리뷰하고, 필요한 실행 검증과 한계를 보고한다. 검증에서 끝내며 수정·커밋·설계·학습 스킬을 자동 실행하지 않는다.
 
-Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings.
+## 비교 범위
 
-## Process
+사용자가 준 commit·branch·tag·merge-base를 기준으로 한다. 없으면 기준점 또는 `HEAD 대비 현재 변경`인지 한 번 묻는다. ref·경로는 데이터로 취급해 CLI 인자로 안전하게 전달하며, 유효한 commit으로 해석되는지 먼저 확인한다.
 
-### 1. Pin the fixed point
+기준점과 HEAD를 고정하고, 일반 비교는 merge-base부터 HEAD까지의 committed diff와 commit 목록을 기록한다. 기본 범위에는 tracked 작업트리 diff와 untracked 파일도 포함하며, 사용자가 committed-only를 지정하면 제외한다. `HEAD 대비 현재 변경`은 committed 변경을 포함하지 않는다. 명시한 파일·범위 제한을 지키고 빈 범위·잘못된 ref는 리뷰 전에 보고한다. 보고 전 관련 HEAD·diff가 바뀌면 stale 범위를 재확인한다.
 
-Whatever the user said is the fixed point — a commit SHA, branch name, tag, `main`, `HEAD~5`, etc. If they didn't specify one, ask for it.
+## 근거와 리뷰
 
-Capture the committed diff command once: `git diff <fixed-point>...HEAD` (three-dot, so the comparison is against the merge-base). Also note the list of commits via `git log <fixed-point>..HEAD --oneline`.
+- **Spec:** 사용자 요청·명세를 확인하고, 없으면 commit의 이슈 참조를 사용 가능한 connector나 CLI로 조회한다. 다음으로 지정 문서와 관련 `docs/`·`specs/`·`.scratch/`를 찾는다. 여전히 없으면 위치를 묻고, 명세가 없다는 답이면 Spec을 생략했다고 보고한다.
+- **Standards:** [규칙과 smell 기준](references/standards.md)을 읽고 저장소 규칙을 확인한다.
 
-Check `git status --short`. If the worktree is dirty, add `git diff HEAD` for tracked changes and `git ls-files --others --exclude-standard` for untracked files to the review scope.
+두 축은 별도 fresh subagent에 병렬로 맡긴다. 각각 동일한 비교 범위·명령·untracked 목록·commit 목록을 전달한다. Standards에는 규칙 문서와 smell 기준을, Spec에는 요구사항 근거를 전달한다. 누락·잘못된 구현·범위 확장을 구분하고 파일·줄과 규칙 또는 요구사항을 근거로 제시하도록 한다. 명세가 없으면 Spec agent는 생략한다. 위임이 불가능하면 두 축을 직접 분리해 검토하고 한계를 밝힌다.
 
-Before going further, confirm the fixed point resolves (`git rev-parse <fixed-point>`) and the complete review scope is non-empty. A bad ref or empty scope should fail here — not inside two parallel sub-agents.
+## 실행 검증
 
-### 2. Identify the spec source
+[증거 기반 검증](references/verification.md)을 읽고 변경에 필요한 검사만 선택한다. 이미 확보한 결과는 동일 source·환경·명령의 증거인지 확인해 재사용한다. 새 실행 증거가 필요한 동작 주장과 정적 근거로 확인할 수 있는 규칙·요구사항 지적을 구분한다. 재현하지 못한 위험을 확정 결함처럼 쓰지 않는다.
 
-Look for the originating spec, in this order:
+## 리포트
 
-1. Issue references in the commit messages (`#123`, `Closes #45`, GitLab `!67`, etc.) — fetch with an available repository connector or CLI. If none is available, continue to the next source.
-2. A path the user passed as an argument.
-3. A PRD/spec file under `docs/`, `specs/`, or `.scratch/` matching the branch name or feature.
-4. If nothing is found, ask the user where the spec is. If they say there isn't one, the **Spec** sub-agent will skip and report "no spec available".
+짧은 결론 뒤에 다음을 보고한다. finding이 없으면 없다고 명시한다.
 
-### 3. Identify the standards sources
+- **Standards:** 규칙 위반과 휴리스틱 판단을 구분한 finding, 근거와 영향
+- **Spec:** 요구사항 누락·불일치·범위 확장 finding, 또는 생략 사유
+- **검증:** 대상 주장, 실행 명령·환경/비교 기준, 실제 결과와 입증 범위. 재사용 결과와 이번 실행을 구분
+- **한계:** 미실행·실패한 검사, 입증하지 못한 위험과 확인에 필요한 조건
 
-Anything in the repo that documents how code should be written, such as `CODING_STANDARDS.md` or `CONTRIBUTING.md`.
-
-On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below — a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:
-
-- **The repo overrides.** A documented repo standard always wins; where it endorses something the baseline would flag, suppress the smell.
-- **Always a judgement call.** Each smell is a labelled heuristic ("possible Feature Envy"), never a hard violation — and, like any standard here, skip anything tooling already enforces.
-
-Each smell reads *what it is* → *how to fix*; match it against the diff:
-
-- **Mysterious Name** — a function, variable, or type whose name doesn't reveal what it does or holds. → rename it; if no honest name comes, the design's murky.
-- **Duplicated Code** — the same logic shape appears in more than one hunk or file in the change. → extract the shared shape, call it from both.
-- **Feature Envy** — a method that reaches into another object's data more than its own. → move the method onto the data it envies.
-- **Data Clumps** — the same few fields or params keep travelling together (a type wanting to be born). → bundle them into one type, pass that.
-- **Primitive Obsession** — a primitive or string standing in for a domain concept that deserves its own type. → give the concept its own small type.
-- **Repeated Switches** — the same `switch`/`if`-cascade on the same type recurs across the change. → replace with polymorphism, or one map both sites share.
-- **Shotgun Surgery** — one logical change forces scattered edits across many files in the diff. → gather what changes together into one module.
-- **Divergent Change** — one file or module is edited for several unrelated reasons. → split so each module changes for one reason.
-- **Speculative Generality** — abstraction, parameters, or hooks added for needs the spec doesn't have. → delete it; inline back until a real need shows.
-- **Message Chains** — long `a.b().c().d()` navigation the caller shouldn't depend on. → hide the walk behind one method on the first object.
-- **Middle Man** — a class or function that mostly just delegates onward. → cut it, call the real target direct.
-- **Refused Bequest** — a subclass or implementer that ignores or overrides most of what it inherits. → drop the inheritance, use composition.
-
-### 4. Spawn both sub-agents in parallel
-
-Call `spawn_agent` twice before waiting for either sub-agent.
-
-**Standards sub-agent prompt** — include:
-
-- The complete review scope commands, untracked-file list, and commit list.
-- The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full — the sub-agent has no other access to it.
-- The brief: "Report — per file/hunk where relevant — (a) every place the diff violates a documented standard: cite the standard (file + the rule); and (b) any baseline smell you spot: name it and quote the hunk. Distinguish hard violations from judgement calls — documented-standard breaches can be hard, but baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Skip anything tooling enforces. Under 400 words."
-
-**Spec sub-agent prompt** — include:
-
-- The complete review scope commands, untracked-file list, and commit list.
-- The path or fetched contents of the spec.
-- The brief: "Report: (a) requirements the spec asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep); (c) requirements that look implemented but where the implementation looks wrong. Quote the spec line for each finding. Under 400 words."
-
-If the spec is missing, skip the Spec sub-agent and note this in the final report.
-
-### 5. Aggregate
-
-Present the two reports under `## Standards` and `## Spec` headings, verbatim or lightly cleaned. Do **not** merge or rerank findings — the two axes are deliberately separate (see _Why two axes_).
-
-End with a one-line summary: total findings per axis, and the worst issue _within each axis_ (if any). Don't pick a single winner across axes — that's the reranking the separation exists to prevent.
-
-## Why two axes
-
-A change can pass one axis and fail the other:
-
-- Code that follows every standard but implements the wrong thing → **Standards pass, Spec fail.**
-- Code that does exactly what the issue asked but breaks the project's conventions → **Spec pass, Standards fail.**
-
-Reporting them separately stops one axis from masking the other.
+finding에는 발생 조건·사용자 영향·파일/줄을 붙이고 실행 확인/정적 근거/미검증을 구분한다. 두 축의 finding을 합치거나 통합 점수로 상쇄하지 않는다. 관련 자동 테스트 통과만으로 전체 안전을 선언하지 않는다. 파일 리포트는 사용자가 저장을 요청한 경우에만 작성한다.
