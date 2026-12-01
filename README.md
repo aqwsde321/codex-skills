@@ -13,6 +13,7 @@
 | `diagnosing-bugs` | `진단` | 재현 가능한 red-capable feedback loop부터 버그 원인을 좁힌다. |
 | `tdd` | `TDD` | 동작 하나씩 실패 확인·최소 구현·작은 리팩터링과 재검증을 반복한다. |
 | `code-review` | `코드리뷰` | 지정 범위의 Standards·Spec을 리뷰하고 필요한 자동 검증과 한계를 보고한다. |
+| `create-verification-skill` | `검증 스킬 생성` | 프로젝트별 실행·증거·정리 절차와 기능 map을 갖춘 `verify-<app>` 스킬을 만든다. |
 | `change-explainer` | `변경이해` | 명시한 비교 범위의 변경을 실행 흐름과 코드 근거 순서로 가르친다. |
 | `exploration-trace` | `$exploration-trace` | 프로젝트 탐색의 검색·읽기 순서와 파일 근거를 기록한다. |
 | `teach` | `학습 워크스페이스` | mission과 학습 기록을 유지하며 출처 기반 HTML lesson과 micro-world를 만든다. |
@@ -25,6 +26,8 @@
 번호 호출어는 사용하지 않는다. 전체 별칭과 라우팅은 `instructions/skill-shortcuts.md`에 있다.
 
 설계 `$design`, 구현 `$tdd`, 검증 `$code-review`는 각각 명시 호출한다. 단계 간 자동 전환은 하지 않는다. `feature-flow-review`와 `api-design-review`의 핵심 점검은 `design/references/`로 통합했다. 학습용 `change-explainer`·`teach`는 유지한다.
+
+`$create-verification-skill`은 프로젝트의 반복 검증 절차가 필요할 때 별도로 호출한다. 생성된 `verify-<app>`은 직접 호출할 수 있고, `$code-review`에서도 변경 관련 절차를 참고한다. 리뷰가 검증 스킬 생성·갱신을 자동 시작하지 않는다.
 
 ## Upstream Scope
 
@@ -45,6 +48,8 @@
 2026-12-01 정리에서는 Matt `fe3b143d813e0d9f0b22531e4e4c5f239745d643`의 질문·명세 분리 방식을 참고해 `design`을 추가했다. `tdd`는 테스트 경계 선택·실패 증거·작은 리팩터링을 로컬 규칙으로 보강했다. `code-review`는 기존 두 축과 WIP 범위를 유지하며 실행 검증·리포트를 추가했다. 최신 원본 전체를 교체한 것은 아니다.
 
 `code-review/references/verification.md`는 [pstack](https://github.com/cursor/plugins/tree/43fc4fd50d73f4f32cca95cf8563a4c7b24b80c9/pstack)의 영향 범위·성능 측정·실행 증거 검증 방식을 참고한다. MIT 고지는 [pstack-MIT.txt](LICENSES/pstack-MIT.txt)에 보존한다. 한국어 별칭은 instruction 파일에서 관리한다.
+
+`create-verification-skill`은 같은 pstack 버전의 동명 스킬을 Codex용으로 포팅했다. 프로젝트 설치 위치는 `.agents/skills/`를 기본으로 하고, 기존 자동 검사 우선·직접 UI/시각 검증은 개별 요청 시에만 허용·제품 코드 자동 수정 금지·미실행 절차의 초안 표시를 적용했다. 기능 map은 필요한 범위만 만들며 미설치 유지보수 스킬에 의존하지 않는다.
 
 `diagnosing-bugs`의 JPA·transaction 재현 규칙은 운영 장애 오진을 막기 위한 로컬 확장이다.
 
@@ -75,6 +80,8 @@ codex-skills/
     ├── change-explainer/
     ├── exploration-trace/
     ├── code-review/
+    ├── create-verification-skill/
+    │   └── references/
     ├── diagnosing-bugs/
     │   └── scripts/
     │       └── hitl-loop.template.sh
@@ -132,6 +139,7 @@ cp instructions/skill-shortcuts.md ~/.codex/instructions/
 $design "승인 기능의 상태·권한과 API 계약 설계"
 $tdd "확정한 승인 동작 구현"
 $code-review main
+$create-verification-skill "이 프로젝트의 반복 검증 절차 생성"
 $grill-me
 $domain-modeling
 $wayfinder
@@ -157,6 +165,21 @@ $skill-quality-review skills/
 `$handoff`는 portable 임시 문서를 만들 뿐 Codex task 자체를 생성·이동·인계하지 않는다.
 
 `$skill-quality-review`는 대상이 없으면 현재 Codex 세션의 활성 skill 전체를 감사한다. skill 하나를 주면 개별 심층검사, 디렉터리를 주면 해당 suite 감사를 수행한다.
+
+### 프로젝트 검증 절차 생성·사용·갱신
+
+대상 프로젝트에서 호출한다. LLM이 코드·기존 테스트·CI를 조사해 검증 절차를 작성하고, 허용된 기능 하나를 실제 실행해 확인한다. 처음에는 자주 변경하거나 실패 비용이 큰 기능부터 작게 만든다.
+
+| 시점 | 호출 예시 | 결과 |
+| --- | --- | --- |
+| 최초 생성 | `$create-verification-skill 결제 기능의 검증 절차를 만들어줘` | 기본적으로 `.agents/skills/verify-<app>/`에 실행·증거·정리 절차와 기능 map 생성 |
+| 검증 실행 | `$verify-payment 결제·취소 검증` | 생성된 스킬 이름으로 관련 절차 실행·결과 보고 |
+| 변경 리뷰 | `$code-review main` | 리뷰와 함께 기존 map의 변경 관련 검사 활용 |
+| 절차 갱신 | `$create-verification-skill 기존 verify-payment를 현재 코드에 맞게 갱신해줘` | 기존 절차와 코드를 비교해 수정하고 수정한 절차의 실행 결과·한계 보고 |
+
+`verify-payment`는 생성될 이름의 예시다. 내부 구현만 바뀌고 검사 방법이 같으면 갱신할 필요가 없다. 기능·API 계약·인증·필수 데이터·실행 명령이 바뀌면 관련 절차를 갱신한다. `code-review`는 불일치를 보고하며 자동 갱신하지 않는다.
+
+실행하지 못한 절차는 초안/미검증으로 남고, 한 기능의 성공은 전체 map의 검증을 뜻하지 않는다. 부족한 제품 테스트는 별도 구현이 필요하다. 기본은 자동 검사이며 직접 UI 조작·시각 검증은 해당 작업에서 명시 요청한 경우에만 수행한다.
 
 ## Turn Usage Hook
 

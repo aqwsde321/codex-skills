@@ -9,6 +9,7 @@
 | `진단` | `$diagnosing-bugs` |
 | `TDD` | `$tdd` |
 | `코드리뷰` | `$code-review` |
+| `검증 스킬 생성` | `$create-verification-skill` |
 | `변경이해` | `$change-explainer` |
 | `학습 워크스페이스` | `$teach` |
 | `대화 인계` | `$handoff` |
@@ -23,6 +24,7 @@
 ## Routing
 
 - 설계는 `$design`, 구현은 `$tdd`, 검증은 `$code-review`로 각각 직접 호출한다. 어느 단계도 다음 단계나 수정으로 자동 전환하지 않는다.
+- `$create-verification-skill`은 별도 명시 호출로 프로젝트별 `verify-<app>` 절차를 만들 때만 사용한다. `$code-review`는 이미 있는 절차의 변경 관련 검사만 활용하고 생성·갱신을 자동 시작하지 않는다. 생성된 검증 스킬도 직접 호출할 수 있다.
 - 기능 흐름·API 설계 요청도 `$design`으로 처리하며 필요한 참조만 읽는다. `$grill-me`는 코드 설계 외의 아이디어·계획 인터뷰에도 별도로 사용할 수 있다.
 - `$design`, `$tdd`, `$code-review`, `$grill-me`, `$domain-modeling`, `$solution-capture`, `$skill-quality-review`, `$teach`, `$handoff`는 explicit-only다. 자연어 별칭만 쓰지 말고 `$` 호출을 사용한다.
 - `$change-explainer`도 explicit-only다. `변경이해` 요청은 fixed point, `HEAD` 대비 현재 변경, patch/diff 중 하나의 비교 범위와 함께 `$change-explainer`로 호출한다.
